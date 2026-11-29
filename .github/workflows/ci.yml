@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Build synthetic probe pack
+        run: |
+          python -m pip install --quiet pillow
+          python tests/make_probe_pack.py build/probe_pack
+      - name: Convert and verify probe
+        run: |
+          python ToMesh.py convert build/probe_pack/ToMeshProbe \
+            --gun probe --strategy safe --out build/ToMeshProbe_mesh.zip \
+            --report-dir build/reports --verify-dir build/reports
+      - name: Build standalone zipapp
+        run: |
+          rm -rf build/pyz && mkdir -p build/pyz
+          cp -a tomesh build/pyz/
+          find build/pyz -name __pycache__ -type d -exec rm -rf {} +
+          printf 'from tomesh.cli import main\nraise SystemExit(main())\n' > build/pyz/__main__.py
+          python -m zipapp build/pyz -o dist/ToMesh.pyz -p '/usr/bin/env python3'
+          python dist/ToMesh.pyz --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh.pyz
+          path: dist/ToMesh.pyz

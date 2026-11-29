@@ -1,0 +1,229 @@
+"""Conversion-readiness audit and Markdown report."""
+from __future__ import annotations
+import copy
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from .geometry import (SPECIAL_TOKENS, HAND_TOKENS, protected_bones,
+                       validate_mesh)
+from .jsonio import ConversionError, digest
+from .model import (Pack, DisplayRef, animation_bones, bone_children,
+                    convert_geometry, descendants, parse_geometry)
+
+
+def _signature(channels):
+    return json.dumps(sorted(channels), sort_keys=True, separators=(',', ':'))
+
+
+def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
+              convert_special=False):
+    if not ref.model_id:
+        raise ConversionError(f'{ref.display_id}: display has no model')
+    geo_path = pack.geo_path(ref.model_id)
+    doc = pack.read_json(geo_path)
+    info = parse_geometry(doc, str(geo_path.relative_to(pack.root)))
+    tw, th = info['texture_width'], info['texture_height']
+    anim = pack.load_animation(ref.animation_id) if ref.animation_id else None
+    anim_map = animation_bones(anim) if anim else {}
+    anim_path = pack.animation_path(ref.animation_id) if ref.animation_id else None
+    tex_path = pack.texture_path(ref.texture_id) if ref.texture_id else None
+    bones = info['bones']
+    children = bone_children(bones)
+    roots = [b['name'] for b in bones if not b.get('parent')]
+    protected = protected_bones(bones)
+    special = {b['name'] for b in bones if any(t in b['name'].lower() for t in SPECIAL_TOKENS)}
+    ids = [b['name'] for b in bones]
+    orphan_channels = sorted(set(anim_map) - set(ids))
+    # Missing geometry parents are already fatal in parse_geometry.
+    isolated = []
+    if isinstance(info['geo'].get('cubes'), list):
+        isolated.append('geometry-level cubes (no bone binding)')
+    for bone in bones:
+        if bone.get('cubes') and not bone.get('parent') and bone['name'] not in roots:
+            isolated.append(bone['name'])
+    mixed = {'cubes_only': 0, 'mesh_only': 0, 'mixed': 0, 'empty': 0}
+    for b in bones:
+        c, m = bool(b.get('cubes')), b.get('poly_mesh') is not None
+        mixed['mixed' if c and m else 'cubes_only' if c else 'mesh_only' if m else 'empty'] += 1
+    rows = []
+    for bone in bones:
+        name = bone['name']
+        cubes = bone.get('cubes') or []
+        flags = []
+        if name in protected: flags.append('hand/descendant')
+        if name in special: flags.append('special-token')
+        if bone.get('poly_mesh') is not None: flags.append('existing-mesh')
+        if any('rotation' in c for c in cubes): flags.append('cube-rotation')
+        if any(isinstance(c.get('uv'), dict) for c in cubes): flags.append('per-face-uv')
+        if any(c.get('mirror') for c in cubes) or bone.get('mirror'): flags.append('mirror')
+        if any(c.get('inflate') for c in cubes): flags.append('inflate')
+        if any(any(float(x) == 0 for x in c.get('size', [])) for c in cubes): flags.append('zero-size')
+        if any(any(float(x) != int(float(x)) for x in c.get('size', [])) for c in cubes): flags.append('fractional-size')
+        channels = anim_map.get(name, set())
+        rows.append({
+            'name': name, 'parent': bone.get('parent'), 'cubes': len(cubes),
+            'mesh': bone.get('poly_mesh') is not None,
+            'channels': sorted(channels),
+            'static': not channels,
+            'flags': flags,
+            'protected': name in protected,
+            'special': name in special,
+        })
+    # Merge analysis: identical animation channel data + identical local rest transform.
+    groups = defaultdict(list)
+    for bone in bones:
+        if bone.get('poly_mesh') is not None or not bone.get('cubes'):
+            continue
+        sig = _signature(anim_map.get(bone['name'], []))
+        groups[sig].append(bone)
+    merge_groups = []
+    for sig, group in groups.items():
+        if len(group) < 2:
+            continue
+        def local_rest(b):
+            parent = info['by_name'].get(b.get('parent'))
+            pp = parent.get('pivot', [0, 0, 0]) if parent else [0, 0, 0]
+            pivot = b.get('pivot', [0, 0, 0])
+            return (tuple(round(float(pivot[i]) - float(pp[i]), 6) for i in range(3)),
+                    tuple(round(float(x), 6) for x in b.get('rotation', [0, 0, 0])))
+        identical_rest = len({local_rest(b) for b in group}) == 1
+        merge_groups.append({
+            'bones': [b['name'] for b in group],
+            'signature': sig,
+            'identical_rest_local': identical_rest,
+            'same_parent': len({b.get('parent') for b in group}) == 1,
+            'recommend': False,
+        })
+    # Exact conversion estimate in memory (no files written).
+    try:
+        _, stats = convert_geometry(info, strategy=strategy, only_bones=only_bones,
+                                    convert_special=convert_special)
+        est = stats
+        conv_error = None
+    except ConversionError as exc:
+        est = None; conv_error = str(exc)
+    warnings = []
+    if not geo_path.exists():
+        warnings.append(f'model missing: {geo_path}')
+    if tex_path and not tex_path.exists():
+        warnings.append(f'texture missing: {tex_path.relative_to(pack.root)}')
+    if anim_path and not anim_path.exists():
+        warnings.append(f'animation missing: {anim_path.relative_to(pack.root)}')
+    if mixed['mixed']:
+        warnings.append(f"{mixed['mixed']} bone(s) already contain both cubes and poly_mesh")
+    if any('existing-mesh' in r['flags'] for r in rows):
+        warnings.append('existing poly_mesh data present; the converter merges it into the single per-bone mesh')
+    if conv_error:
+        warnings.append(f'conversion estimate failed: {conv_error}')
+    notes = []
+    if orphan_channels:
+        notes.append(f'animation references bones absent from this geometry (TaCZ ignores them): {orphan_channels}')
+    if ref.display.get('use_default_animation'):
+        notes.append('display uses TaCZ built-in default animation; its channels are not in this pack, so "static" here only means not referenced by pack animations')
+    if any(b.get('parent') is None and b.get('cubes') for b in bones):
+        notes.append('root-level cube bone(s) exist; protected from cross-bone merging by default')
+    verdict = 'READY'
+    if warnings or conv_error:
+        verdict = 'CAUTION'
+    if conv_error or not geo_path.exists() or (tex_path and not tex_path.exists()):
+        verdict = 'BLOCKED'
+    # Build recommendation.
+    convertible = [r for r in rows if r['cubes'] and not r['protected']
+                   and (convert_special or not r['special'])]
+    if only_bones:
+        recommended = 'explicit --bone selection'
+    elif len(convertible) <= 2 or sum(r['cubes'] for r in convertible) <= 12:
+        recommended = 'minimal: convert one safe bone first, then re-run with --strategy safe'
+    else:
+        recommended = 'safe: convert all non-hand, non-functional bones; keep special cubes'
+    return {
+        'pack_root': str(pack.root), 'gunpack_namespace': pack.namespace,
+        'display_id': ref.display_id, 'index_id': ref.index_id,
+        'model_id': ref.model_id, 'model_path': geo_path.relative_to(pack.root).as_posix(),
+        'texture_id': ref.texture_id,
+        'texture_path': tex_path.relative_to(pack.root).as_posix() if tex_path else None,
+        'animation_id': ref.animation_id,
+        'animation_path': anim_path.relative_to(pack.root).as_posix() if anim_path else None,
+        'texture_size': [tw, th], 'bone_count': len(bones), 'cube_count': sum(r['cubes'] for r in rows),
+        'hand_cubes': sum(r['cubes'] for r in rows if r['protected']),
+        'special_cubes': sum(r['cubes'] for r in rows if r['special']),
+        'mixed': mixed, 'roots': roots, 'protected': sorted(protected),
+        'special': sorted(special), 'orphan_channels': orphan_channels,
+        'isolated': isolated, 'merge_groups': merge_groups,
+        'rows': rows, 'estimated': est, 'strategy': strategy,
+        'convert_special': convert_special, 'warnings': warnings,
+        'notes': notes, 'verdict': verdict, 'recommended': recommended,
+        'display_hash': digest(ref.display_path.read_bytes()),
+        'model_hash': digest(geo_path.read_bytes()) if geo_path.exists() else None,
+    }
+
+
+def render_markdown(audits, *, tool_version='0.1.0', target='TML 0.1.8 + 0.2.1'):
+    lines = []
+    lines.append('# ToMesh 转换就绪度报告')
+    lines.append('')
+    lines.append(f'- 工具: ToMesh {tool_version}')
+    lines.append(f'- 目标运行环境: {target}')
+    lines.append('- 版本配对: TML 0.1.8 ↔ TaCZ 1.1.x（官方 0.1.8 JAR 仅作格式基准）；TML 0.2.x ↔ TaCZ 1.2.0（推荐实机组合）')
+    lines.append('- 本报告在写入任何转换产物之前生成；`BLOCKED` 时不会写包。')
+    lines.append('- 兼容规则: TaCZ 1.1.6/1.2.0 的逐面 UV 对 east/west、up/down 互换读取，转换器已复现；默认反向绕序使 TML VBO 平面法线朝外。')
+    lines.append('')
+    for a in audits:
+        lines.append(f"## {a['display_id']}")
+        lines.append('')
+        lines.append(f"- 判定: **{a['verdict']}**")
+        lines.append(f"- 建议策略: {a['recommended']}")
+        lines.append(f"- 模型: `{a['model_id']}` → `{a['model_path']}`")
+        lines.append(f"- 贴图: `{a['texture_id']}` → `{a['texture_path']}` ({a['texture_size'][0]:g}×{a['texture_size'][1]:g})")
+        lines.append(f"- 动画: `{a['animation_id']}` → `{a['animation_path']}`")
+        lines.append(f"- 骨骼 {a['bone_count']}，cube {a['cube_count']}，其中手部/受保护 cube {a['hand_cubes']}，特殊语义 cube {a['special_cubes']}")
+        m = a['mixed']
+        total = max(1, sum(m.values()))
+        lines.append(f"- 混合模型: cube-only {m['cubes_only']} / mesh-only {m['mesh_only']} / mixed {m['mixed']} / empty {m['empty']}（mesh 占比 {100*(m['mesh_only']+m['mixed'])/total:.1f}%）")
+        if a['estimated']:
+            e = a['estimated']
+            lines.append(f"- 预计转换: {e['converted']} 个骨骼 → {e['mesh_objects']} 个 mesh 对象，mesh 顶点 {e['mesh_vertices']}，面 {e['faces']}")
+        lines.append(f"- 根骨骼: {', '.join(a['roots']) or '（无）'}")
+        lines.append('')
+        lines.append('| 骨骼 | 父级 | cube | 动画通道 | 转换 | 标记 | 说明 |')
+        lines.append('|---|---|---:|---|---|---|---|')
+        converted_names = set((a.get('estimated') or {}).get('converted_bones') or [])
+        for r in a['rows']:
+            conv = '是' if r['name'] in converted_names else ('—' if not r['cubes'] else '否')
+            flags = ', '.join(r['flags']) or ''
+            note = '静态（包内动画未引用）' if r['static'] and r['cubes'] else ''
+            lines.append(f"| `{r['name']}` | `{r['parent'] or '—'}` | {r['cubes']} | {', '.join(r['channels']) or '—'} | {conv} | {flags} | {note} |")
+        lines.append('')
+        if a['merge_groups']:
+            lines.append('### 骨骼合并分析')
+            lines.append('')
+            lines.append('以下骨骼在所有包内动画中的通道签名相同。即使如此，默认 **不做跨骨骼合并**：合并会改变骨骼名字、pivot 与运行时查找路径，动画/配件/可见性依赖这些名字。')
+            lines.append('')
+            for g in a['merge_groups']:
+                lines.append(f"- {', '.join('`'+b+'`' for b in g['bones'])}；同父级={g['same_parent']}，静止局部变换相同={g['identical_rest_local']}，建议合并=否")
+            lines.append('')
+        if a['warnings']:
+            lines.append('### 风险与警告')
+            lines.append('')
+            for w in a['warnings']:
+                lines.append(f'- {w}')
+            lines.append('')
+        if a.get('notes'):
+            lines.append('### 说明')
+            lines.append('')
+            for n in a['notes']:
+                lines.append(f'- {n}')
+            lines.append('')
+        if a['isolated']:
+            lines.append(f"- 孤立 cube: {', '.join(a['isolated'])}")
+            lines.append('')
+        lines.append('### 决策依据')
+        lines.append('')
+        lines.append('- 手部及手部后代、功能语义骨骼（ocular/division/scope/muzzle/magazine/bullet/laser 等）默认保留 cube；需要更激进转换时用 `--convert-special`，但必须先做游戏内 A/B。')
+        lines.append('- 每个被转换骨骼只生成一个 `poly_mesh` 对象；不跨骨骼合并，避免破坏动画通道、pivot 和运行时骨骼查找。')
+        lines.append('- 静态骨骼（包内动画未引用）仍保留原骨骼边界；它们可被更激进地合并，但收益只是减少 mesh 对象数，风险是改变运行时结构，默认不做。')
+        lines.append('- 输出只含三角形/四边形；所有 cube 生成四边形，既有 n-gon 在输出前 ear-clipping 三角化。')
+        lines.append('- 转换不会修改动画 JSON、贴图、index/data 或骨骼名字/父子关系；验证链会逐字节核对未修改文件。')
+        lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
