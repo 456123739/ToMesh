@@ -63,7 +63,7 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 | `--no-reverse-winding` | 保留 TaCZ 原始绕序；TML VBO 的平面法线会朝内。默认反向绕序，使 VBO 法线朝外。 |
 | `--dry-run` | 只出报告，不写包。 |
 | `--no-verify` | 跳过转换后的离线验证（不建议）。 |
-| `--visual` | 额外渲染 A/B 三联图并计算稳定差异。 |
+| `--visual` | 额外生成辅助 A/B 三联图；不参与通过/失败判定。 |
 | `--report-dir` / `--verify-dir` / `--visual-dir` | 报告和图片目录。 |
 
 ## 硬约束如何落实
@@ -158,11 +158,11 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 7. **独立 Java 探针**（可选但已随仓库提供）：
    - `python3 verification/compare_geo.py OUT.geo.json`：直接编译 **未修改的 TML 0.1.8 `PolyMesh.java`**，并加载 **官方 0.1.8 JAR**；两者数组必须完全一致，再与 Python bake 对比。
    - `python3 verification/check_tacz_cube.py`：编译 **TaCZ 1.2.0 的 `BedrockCubeBox` / `BedrockCubePerFace` / `BedrockPart` 字节码**，与转换器的 cube 面逐顶点对比；覆盖 box UV、逐面 UV（含 TaCZ 的 east/west、up/down 互换）、mirror、inflate、45° cube 旋转/pivot。
-8. **视觉 A/B**（`--visual`）：用同一套骨骼/动画变换、同一张纹理、同一相机，分别渲染原 cube 模型和转换后模型，输出 `原版 | 转换后 | 放大差异` 三联图；报告原始 MAE、稳定 MAE、内部差异、轮廓 IoU。稳定渲染会给每个面加相同的深度序号，消除共面深度平局，只暴露真实几何/UV/法线差异。
+8. **视觉 A/B**（`--visual`）：用同一套骨骼/动画变换、同一张纹理、同一相机，分别渲染原 cube 模型和转换后模型，输出 `原版 | 转换后 | 放大差异` 三联图；报告 MAE、差异像素比例、内部差异和轮廓 IoU。该结果仅用于人工辅助检查，不是几何正确性证明，也不模拟 Minecraft 的 GL、光影或透明排序。
 
 ### 已实测结果
 
-| 产物 | 转换 | 结构/几何 | Java 探针 | 视觉稳定差异 |
+| 产物 | 转换 | 结构/几何 | Java 探针 | 视觉 A/B（辅助） |
 |---|---|---|---|---|
 | `dist/ToMeshProbe_mesh.zip` | 2 骨骼 / 96 顶点 / 24 面 | 28/28 通过 | source==official，最大 `2.4e-8` | 全部 `0.00000`，IoU 1.0 |
 | `dist/db_long_minimal.zip` | 1 骨骼 / 748 顶点 / 187 面 | 24/24 通过 | source==official，最大 `3.0e-8` | 全部 `0.00000`，IoU 1.0 |
@@ -211,7 +211,7 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 - **已有 `poly_mesh`**：会合并并做结构检查；几何等价对比会标记为“仅结构检查”，因为缺少独立的 TaCZ cube 参考。
 - **逐面 UV 的 TaCZ 怪癖**：TaCZ 1.1.6/1.2.0 的 `FaceUVsItem.getFace` 对 `east/west`、`up/down` 实际互换读取。转换器**刻意复现**该行为，否则游戏内贴图会错位。这一点已用 TaCZ 字节码探针验证。
 - **VBO / Consumer 法线不一致**：TML 0.1.8 的 VBO 使用 `bakedN`，Consumer 路径又对法线取负；两条路径本身符号相反。默认反向绕序让 **VBO 法线朝外**；如果某些光影/GUI 路径依赖 Consumer 法线，可用 `--no-reverse-winding` 翻转，但 VBO 法线会朝内。
-- **共面/穿插**：转换后位置与 cube 有 ~1e-8 blocks 的 float32 差异；视觉 A/B 的原始差异可能来自共面深度平局，稳定指标会消除它。游戏内仍可能出现极细 z-fighting，需按骨骼灰度。
+- **共面/穿插**：转换后位置与 cube 有 ~1e-8 blocks 的 float32 差异；共面深度平局可能让离线 MAE 出现局部差异；本工具不再用深度偏置掩盖它。游戏内仍可能出现极细 z-fighting，需按实机 A/B。
 - **display JSON 注释**：修改过的 display 会用标准 JSON 重写，原 JSONC 注释不保留；字段值不变。
 - **`normal_type` / 多材质**：0.1.8 不读取 `meshy:materials`；本工具保持单默认纹理。0.2.x 的多材质扩展不在本版本范围。
 

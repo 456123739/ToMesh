@@ -222,7 +222,7 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                         deg += 1
                 check(f'{display_id}/{name}: no degenerate faces', deg == 0, f'{deg} degenerate')
                 cmp = compare_bone(src_info, src_bones[name], mesh, src_bones[name].get('poly_mesh'))
-                check(f'{display_id}/{name}: geometry matches TaCZ cube bake', cmp['ok'],
+                check(f'{display_id}/{name}: cube geometry round-trip', cmp['ok'],
                       f"pos={cmp.get('max_position_error_blocks')} uv={cmp.get('max_uv_error')} "
                       f"dot={cmp.get('min_normal_signed_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
         for name in a.get('special', []):

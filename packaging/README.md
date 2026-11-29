@@ -10,7 +10,7 @@
 
 默认输出位于隔离子目录，供手动审核与游戏内 A/B，不会直接替换 TaCZ 当前加载的原包。需遵循枪包/TaCZ/TML 的兼容要求自行测试；离线视觉 A/B 不代表 Minecraft 实机验证。
 
-`minimal` 仅转换一个安全骨骼；`all` 包含功能骨骼，界面会提示风险并二次确认。策略改变后必须重新审计。手部保护由核心服务实施。视觉 A/B 默认关闭，可在界面勾选；它只是离线辅助，不是 Minecraft 正确性证明。
+`minimal` 仅转换一个安全骨骼；`all` 包含功能骨骼，界面会提示风险并二次确认。策略改变后必须重新审计。手部保护由核心服务实施。视觉 A/B 默认关闭，可在界面勾选；它只是离线辅助，不是 Minecraft 正确性证明。模型含分离特效件时，默认取景可能把主体缩得很小，需结合特写或实机检查。
 
 ## 构建（仅开发者）
 
@@ -33,7 +33,7 @@ GitHub Actions `Native desktop build` 自动构建 Windows；手动触发时勾�
 python packaging/make_smoke_pack.py "<fresh-test-directory>"
 ```
 
-把成品复制到该目录，再以其 `--smoke-test <test-directory>` 参数启动。测试会打开真实 Tk 窗口，自动扫描合成 ZIP、调用审计与转换服务，实际调用审计/转换/全选按钮，检查 BLOCKED 禁选、源包 SHA256 不变，并从实际屏幕抓取 Pillow 截图。视觉 A/B 在该快速冒烟路径关闭，普通界面默认开启。合成包包含一把正常枪和一把缺模型枪，不引用本地第三方资源。
+把成品复制到该目录，再以其 `--smoke-test <test-directory>` 参数启动。测试会打开真实 Tk 窗口，自动扫描合成 ZIP、调用审计与转换服务，实际调用审计/转换/全选按钮，检查 BLOCKED 禁选、源包 SHA256 不变，并从实际屏幕抓取 Pillow 截图。视觉 A/B 在该快速冒烟路径和普通界面均默认关闭。合成包包含一把正常枪和一把缺模型枪，不引用本地第三方资源。
 
 Windows CI 用 `packaging/run_windows_smoke.ps1` 启动复制后的 `.exe`，移除 Python/虚拟环境/Tcl 环境变量，将 PATH 限制为 Windows 系统目录，然后验证退出码、frozen 状态、实际窗口可见性、逐枪选择、部分成功转换与截图。它不会从源码启动后端来冒充成品测试。Linux 可选 CI 用 Xvfb 运行真正的 Tk 图形窗口并截图，同时移除 Python 环境变量。
 
