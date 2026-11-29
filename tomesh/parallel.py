@@ -34,6 +34,28 @@ def effective_workers(requested: int | None = None, *, task_count: int = 1) -> i
     return max(1, min(int(requested), 4, max(1, int(task_count))))
 
 
+def _abort_executor(executor):
+    """Best-effort bounded abort for cancellation/startup failure."""
+    if executor is None:
+        return
+    processes = list(getattr(executor, '_processes', {}).values())
+    for process in processes:
+        try:
+            process.terminate()
+        except Exception:
+            pass
+    try:
+        executor.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+    for process in processes:
+        try:
+            process.join(timeout=0.5)
+        except Exception:
+            pass
+
+
+
 def _audit_one_fast(task: dict) -> dict:
     """Spawn-safe compact audit; only small metadata crosses IPC."""
     from .audit import audit_gun, blocked_audit
@@ -108,8 +130,12 @@ def audit_to_results(tasks: list[dict], *, workers: int | None = None,
             if cancel is not None and cancel.is_set():
                 for future in pending:
                     future.cancel()
+                _abort_executor(executor)
+                executor = None
                 raise ConversionError('已取消')
-            done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+            done, _ = wait(tuple(pending), timeout=0.5, return_when=FIRST_COMPLETED)
+            if not done:
+                continue
             for future in done:
                 task = pending.pop(future)
                 completed += 1
@@ -125,6 +151,8 @@ def audit_to_results(tasks: list[dict], *, workers: int | None = None,
     except ConversionError:
         raise
     except Exception as exc:
+        _abort_executor(executor)
+        executor = None
         if cancel is not None and cancel.is_set():
             raise ConversionError('已取消') from exc
         # Parent-process fallback returns complete audit records and keeps GUI
@@ -166,7 +194,7 @@ def _convert_one_to_stage(task: dict) -> dict:
         for name in stats.get('converted_bones', []):
             source_bone = info['by_name'][name]
             target_bone = out_by_name[name]
-            normal_sign = 1 if task.get('reverse_winding', True) else -1
+            normal_sign = 1 if task.get('reverse_winding', True) else None
             comparison = compare_bone(
                 info, source_bone, target_bone['poly_mesh'],
                 source_bone.get('poly_mesh'), normal_sign=normal_sign)
@@ -193,7 +221,7 @@ def _convert_one_to_stage(task: dict) -> dict:
         }
         return {'key': task['key'], 'stage_geo': str(stage), 'stats': stats,
                 'source_bones': source_bones, 'geometry_checks': geometry_checks,
-                'normal_sign': 1 if task.get('reverse_winding', True) else -1}
+                'normal_sign': 1 if task.get('reverse_winding', True) else None}
     except Exception as exc:
         return {'key': task['key'], 'error': str(exc), 'type': type(exc).__name__}
 
@@ -250,8 +278,12 @@ def convert_to_staging(tasks: list[dict], *, workers: int | None = None,
             if cancel is not None and cancel.is_set():
                 for future in pending:
                     future.cancel()
+                _abort_executor(executor)
+                executor = None
                 raise ConversionError('已取消')
-            done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+            done, _ = wait(tuple(pending), timeout=0.5, return_when=FIRST_COMPLETED)
+            if not done:
+                continue
             for future in done:
                 task = pending.pop(future)
                 completed += 1
@@ -268,15 +300,22 @@ def convert_to_staging(tasks: list[dict], *, workers: int | None = None,
     except ConversionError:
         raise
     except Exception as exc:
+        _abort_executor(executor)
+        executor = None
         # PyInstaller/Windows process startup can fail in restricted desktop
         # environments. Never fail the whole conversion: retry sequentially in
         # the parent, preserving correctness and the same staging paths.
         if cancel is not None and cancel.is_set():
             raise ConversionError('已取消') from exc
         results.clear()
-        for index, task in enumerate(tasks, 1):
+        for index, original_task in enumerate(tasks, 1):
             if cancel is not None and cancel.is_set():
                 raise ConversionError('已取消')
+            # Never reuse a stage path that an active/half-dead child may still
+            # be writing. A late child can finish harmlessly in the old path;
+            # the fallback result and ZIP use this fresh path instead.
+            task = dict(original_task)
+            task['stage_geo'] = str(Path(original_task['stage_geo']).with_suffix('.fallback.json'))
             result = _convert_one_to_stage(task)
             if 'error' not in result:
                 results[result['key']] = result

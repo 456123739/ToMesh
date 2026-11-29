@@ -396,7 +396,7 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                 _progress(progress, f'[审计] {message}', current, work_total)
             audit_started = time.perf_counter()
             cached = {}
-            if (audit_cache and not full_audit and audit_source is not None and
+            if (audit_cache and not full_audit and not only_bones and audit_source is not None and
                     Path(audit_source).resolve() == source and
                     audit_signature is not None and audit_signature == _source_signature(source)):
                 cached = {a.get('display_id'): a for a in audit_cache
@@ -485,6 +485,13 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                 raise ConversionError('部分枪械转换失败，已拒绝写入不完整产物：' + ', '.join(failed_candidates))
             if not converted:
                 raise ConversionError('没有可转换枪械：' + ('；'.join(warnings) or 'worker 全部失败'))
+            # Never overwrite a pre-existing *_mesh geometry in the source
+            # pack. It may belong to a previous conversion or another display;
+            # requiring an explicit clean source preserves source integrity.
+            collisions = [c['new_geo_rel'] for _ref, c in converted
+                          if (pack.root / c['new_geo_rel']).exists()]
+            if collisions:
+                raise ConversionError('输出 mesh 路径已存在，拒绝覆盖源资源：' + ', '.join(collisions[:8]))
 
             checks = [] if verify_mode == 'none' else verify_staged_conversion(pack, audits, conv_by_display)
             if verify_mode == 'none':

@@ -83,10 +83,14 @@ def _compare_group_lists(ref, out, label, *, normal_sign=1):
             max_uv = max(max_uv, abs(rv['uv'][0]-o[j]['uv'][0]), abs(rv['uv'][1]-o[j]['uv'][1]))
         dot = sum(r[0]['normal'][k]*o[0]['normal'][k] for k in range(3))
         min_dot = min(min_dot, dot)
-        min_oriented_dot = min(min_oriented_dot, normal_sign * dot)
-    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and min_oriented_dot > 0.999,
+        if normal_sign is not None:
+            min_oriented_dot = min(min_oriented_dot, normal_sign * dot)
+    normal_ok = normal_sign is None or min_oriented_dot > 0.999
+    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and normal_ok,
             'max_position_error_blocks': max_pos, 'max_uv_error': max_uv,
-            'min_normal_signed_dot': min_dot, 'min_normal_oriented_dot': min_oriented_dot,
+            'min_normal_signed_dot': min_dot,
+            'min_normal_oriented_dot': min_oriented_dot if normal_sign is not None else None,
+            'normal_check_applied': normal_sign is not None,
             'ref_faces': len(ref), 'out_faces': len(out)}
 
 
@@ -118,8 +122,9 @@ def compare_bone(info, bone, converted_mesh, original_mesh=None, *, normal_sign=
         result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
         result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
                                               part['min_normal_signed_dot'])
-        result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
-                                                part.get('min_normal_oriented_dot', 1.0))
+        if part.get('min_normal_oriented_dot') is not None:
+            result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
+                                                    part['min_normal_oriented_dot'])
         cursor = len(orig_groups)
     ref = []
     for cube in bone.get('cubes', []) or []:
@@ -135,8 +140,9 @@ def compare_bone(info, bone, converted_mesh, original_mesh=None, *, normal_sign=
     result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
     result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
                                           part['min_normal_signed_dot'])
-    result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
-                                            part.get('min_normal_oriented_dot', 1.0))
+    if part.get('min_normal_oriented_dot') is not None:
+        result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
+                                                part['min_normal_oriented_dot'])
     result['ok'] = (result['max_position_error_blocks'] < 2e-6 and
                     result['max_uv_error'] < 2e-6 and
                     result['min_normal_oriented_dot'] > 0.999)
@@ -182,8 +188,11 @@ def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
         else:
             src_bones = source_meta
         out_bones = {b['name']: b for b in out_info['bones']}
-        check(f'{display_id}: bone names preserved', set(src_bones) == set(out_bones),
-              f'missing={set(src_bones)-set(out_bones)} extra={set(out_bones)-set(src_bones)}')
+        source_names = list(src_bones)
+        output_names = list(out_bones)
+        check(f'{display_id}: bone names/order preserved',
+              source_names == output_names,
+              f'source_order={source_names[:8]} output_order={output_names[:8]}')
         bad_transform = []
         for name, source_bone in src_bones.items():
             target = out_bones.get(name)
@@ -194,11 +203,12 @@ def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
                     bad_transform.append(f'{name}.{key}')
         check(f'{display_id}: bone transforms preserved', not bad_transform, ','.join(bad_transform[:8]))
         stats = c.get('stats') or {}
+        converted_names = set(stats.get('converted_bones') or [])
         geometry_checks = c.get('geometry_checks') or []
         check(f'{display_id}: worker geometry quality',
+              len(geometry_checks) == len(converted_names) and bool(converted_names) and
               all(item.get('ok') for item in geometry_checks),
-              f'{len(geometry_checks)} converted bones checked before staging')
-        converted_names = set(stats.get('converted_bones') or [])
+              f'{len(geometry_checks)}/{len(converted_names)} converted bones checked before staging')
         audit = audit_by_display.get(display_id) or {}
         protected = set(audit.get('protected') or [])
         special = set(audit.get('special') or [])
@@ -282,9 +292,9 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
         # Bone identity and pivots/hierarchy must be untouched.
         src_bones = {b['name']: b for b in src_info['bones']}
         out_bones = {b['name']: b for b in out_info['bones']}
-        if set(src_bones) != set(out_bones):
-            check(f'{display_id}: bone names preserved', False,
-                  f'missing={set(src_bones)-set(out_bones)} extra={set(out_bones)-set(src_bones)}')
+        if list(src_bones) != list(out_bones):
+            check(f'{display_id}: bone names/order preserved', False,
+                  f'source_order={list(src_bones)[:8]} output_order={list(out_bones)[:8]}')
         else:
             bad = []
             for name, sb in src_bones.items():
@@ -295,11 +305,12 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
             check(f'{display_id}: bone names/pivots/hierarchy preserved', not bad, ','.join(bad))
         # Conversion-specific checks.
         stats = c.get('stats') or {}
+        converted_names = set(stats.get('converted_bones') or [])
         geometry_checks = c.get('geometry_checks') or []
         check(f'{display_id}: worker geometry quality',
+              len(geometry_checks) == len(converted_names) and bool(converted_names) and
               all(item.get('ok') for item in geometry_checks),
-              f'{len(geometry_checks)} converted bones checked before staging')
-        converted_names = set(stats.get('converted_bones') or [])
+              f'{len(geometry_checks)}/{len(converted_names)} converted bones checked before staging')
         converted_bones = converted_names or {r['name'] for r in a.get('rows', []) if r.get('converted')}
         check(f'{display_id}: at least one mesh object',
               any(b.get('poly_mesh') is not None for b in out_bones.values()))
@@ -346,7 +357,8 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                                       normal_sign=c.get('normal_sign', 1))
                     check(f'{display_id}/{name}: cube geometry round-trip', cmp['ok'],
                           f"pos={cmp.get('max_position_error_blocks')} uv={cmp.get('max_uv_error')} "
-                          f"dot={cmp.get('min_normal_signed_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
+                          f"dot={cmp.get('min_normal_signed_dot')} oriented={cmp.get('min_normal_oriented_dot')} "
+                          f"ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
                 else:
                     check(f'{display_id}/{name}: geometry round-trip deferred', True,
                           'strict mode reruns TaCZ-style bake comparison')

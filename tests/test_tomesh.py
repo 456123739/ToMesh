@@ -266,6 +266,25 @@ class PerformancePathTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertLess(result['min_normal_signed_dot'], -0.999)
 
+    def test_estimate_matches_existing_ngon_triangulation(self):
+        from tomesh.model import estimate_geometry
+        doc = simple_doc()
+        bone = doc['minecraft:geometry'][0]['bones'][0]
+        bone['poly_mesh'] = {
+            'normalized_uvs': True,
+            'positions': [[0,0,0], [1,0,0], [1.5,0.5,0], [0.5,1,0], [-0.5,0.5,0]],
+            'normals': [[0,0,1]],
+            'uvs': [[0,0], [0.2,0], [0.3,0.2], [0.2,0.3], [0,0.2]],
+            'polys': [[[0,0,0], [1,0,1], [2,0,2], [3,0,3], [4,0,4]]],
+        }
+        info = parse_geometry(doc)
+        estimate = estimate_geometry(info, strategy='all', only_bones=['root'])
+        _, actual = convert_geometry(info, strategy='all', only_bones=['root'])
+        self.assertEqual(estimate['faces'], actual['faces'])
+        self.assertEqual(estimate['mesh_vertices'], actual['mesh_vertices'])
+        self.assertEqual(estimate['faces'], 9)  # 3 ear triangles + 6 cube quads
+        self.assertEqual(estimate['mesh_vertices'], 36)
+
     def test_estimate_respects_skip_bones(self):
         from tomesh.model import estimate_geometry
         info = parse_geometry(simple_doc())

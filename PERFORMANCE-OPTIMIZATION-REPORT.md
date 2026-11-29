@@ -18,6 +18,7 @@
 
 - 新增 `tomesh/parallel.py`。
 - 4 worker 上限，默认 `min(4, CPU count)`；支持 `--workers N`，实际仍限制为 4。
+- Linux/Tk 后台线程和 Windows/PyInstaller 统一使用 `spawn`；worker 启动失败自动串行回退，取消请求每 0.5s 检查一次，不会无限阻塞在等待 future。
 - 每个 worker 只把一个 compact JSON 写入 staging 文件，不通过 IPC 返回完整 mesh 文档。
 - 父进程只接收路径、统计和骨骼元数据，避免 1000 把枪同时堆积在 pickle 队列和 RAM。
 - in-flight 队列上限为 `workers * 2`。
@@ -114,6 +115,7 @@ EOS 全量 standard 结果（优化前次测量）：
 - 2,521 项 standard checks 通过；
 - 视觉渲染关闭；
 - standard 最终 ZIP 回读与 changed-entry 内容哈希检查通过；
+- 骨骼名称列表顺序、worker 几何质量覆盖率、已有 `_mesh.json` 冲突和部分转换均有显式检查；
 - 输出包约 17.77 MB；
 - 过程峰值 RSS 约 116 MiB。
 
@@ -134,6 +136,7 @@ python packaging/benchmark_bulk.py --guns 1000 --workers 4 --keep
 ## 仍然存在的边界
 
 - 未在用户目标 4 核/16 GB 机器上实测，因此 3 分钟目标是设计目标，不是已保证的实机结果。
+- `--no-reverse-winding` 是合法兼容开关：仍检查位置/UV，法线方向检查按预期跳过；默认反向绕序仍检查 signed normal 朝外。
 - strict 模式会明显慢于 standard；普通批处理使用 standard，发布前可对抽样枪或完整包再跑 strict。
 - Minecraft 实机 A/B 仍需用户执行；性能优化没有改变这一验证边界。
 - Windows exe 需要重新打包发布才能包含本次优化代码；当前仓库源码和测试已更新，现有 v0.2.1 release exe 仍是优化前构建。

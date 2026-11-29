@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .jsonio import ConversionError, loads, write_json, dumps, number, vector
-from .geometry import (MeshBuilder, bake_mesh, cube_faces, protected_bones, validate_mesh,
-                       SPECIAL_TOKENS, SPECIAL_SUBTREE_ROOTS)
+from .geometry import (MeshBuilder, bake_mesh, cube_faces, protected_bones, triangulate,
+                       validate_mesh, SPECIAL_TOKENS, SPECIAL_SUBTREE_ROOTS)
 
 
 def _as_list(value, where):
@@ -477,8 +477,16 @@ def estimate_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None
             reason = 'no geometry'
         elif not cubes and has_mesh:
             reason = 'existing poly_mesh (not modified)'
-        existing_faces = len(bone['poly_mesh']['polys']) if has_mesh else 0
-        existing_corners = validate_mesh(bone['poly_mesh'], output=False) if has_mesh else 0
+        existing_faces = 0
+        existing_corners = 0
+        if has_mesh:
+            validate_mesh(bone['poly_mesh'], output=False)
+            for poly in bone['poly_mesh']['polys']:
+                corners = [bone['poly_mesh']['positions'][corner[0]] for corner in poly]
+                triangles = triangulate(corners)
+                existing_faces += len(triangles)
+                existing_corners += 4 * len(triangles) if len(poly) != 4 else 4
+
         if reason:
             if has_mesh and ('hand' in name.lower() or name in protected):
                 raise ConversionError(f'protected bone {name!r} already has poly_mesh; a hand must remain a cuboid')
