@@ -38,15 +38,17 @@ v0.2.0 修复了 v0.1.0 中会导致“模型错乱/不可见”的多个真实�
 1. **TaCZ 1.2.0 编译字节码 cube oracle**  
    `build/eos-review/oracle/full_geo_check.py <gun>`：直接实例化 TaCZ 的 `BedrockCubeBox` / `BedrockCubePerFace` / `BedrockPart`，比较每个 cube 的 6 个面、UV、native 法线。  
    EOS 24 个模型全部 `bad=0`。
-2. **TML 0.1.8 构造器探针**  
+2. **三轴负尺寸最小 fixture**  
+   `python3 verification/check_negative_cube.py` 生成/转换单个 `size:[-2,-3,-4]` cube，强制检查 6 个四边形、24 个合法 corner、signed XYZ、TaCZ UV、面位置与法线方向；该检查明确证明负尺寸不被拒绝、不取绝对值、不跳过。
+3. **TML 0.1.8 构造器探针**  
    `verification/compare_geo.py`：未修改的 `PolyMesh.java` 与官方 0.1.8 JAR 数组必须完全一致，再与 Python bake 比较。  
    `verification/check_tacz_cube.py`：box/mirror/per-face UV/45° 旋转与 TaCZ 字节码一致。
-3. **转换输出 signed-normal oracle**  
+4. **转换输出 signed-normal oracle**  
    `build/eos-review/oracle/compare_output.py <gun>`：把转换后的 TML bake 与 TaCZ oracle 逐面比较，`signed_normal_bad_faces` 必须为 0。  
    WA2000 / Chasing Light / Helena 均为 0。
-4. **结构/几何/字节不变**  
+5. **结构/几何/字节不变**  
    转换命令内置：zip CRC、`model_type`、模型/贴图/动画字段、未修改文件 SHA256、骨骼名字/pivot/parent、单个 `poly_mesh`、三角/四边、索引/UV、手部/功能骨骼、0 mesh、signed normal。
-5. **桌面真实窗口 smoke**  
+6. **桌面真实窗口 smoke**  
    `--smoke-test` 启动真实 Tk mainloop，扫描合成 ZIP（1 supported + 1 blocked），审计、选择支持枪、转换、截图，并校验源包未变。  
    Linux 原生 exe 已通过；Windows exe 由 CI 运行同一 smoke。
 
