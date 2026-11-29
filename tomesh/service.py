@@ -19,7 +19,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
                     parse_geometry, write_pack)
 from .verify import verify_conversion, verify_zip
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 
 
 def _progress(progress, message, current=0, total=0):

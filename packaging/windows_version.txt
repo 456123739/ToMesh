@@ -10,11 +10,11 @@ VSVersionInfo(
             StringTable('040904B0', [
                 StringStruct('CompanyName', 'ToMesh contributors'),
                 StringStruct('FileDescription', 'ToMesh native desktop gun pack converter'),
-                StringStruct('FileVersion', '0.1.0'),
+                StringStruct('FileVersion', '0.2.1'),
                 StringStruct('InternalName', 'ToMesh'),
                 StringStruct('OriginalFilename', 'ToMesh.exe'),
                 StringStruct('ProductName', 'ToMesh Desktop'),
-                StringStruct('ProductVersion', '0.1.0')
+                StringStruct('ProductVersion', '0.2.1')
             ])
         ]),
         VarFileInfo([VarStruct('Translation', [1033, 1200])])

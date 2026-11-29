@@ -1,4 +1,4 @@
-# ToMesh v0.2.0 复审与验证报告
+# ToMesh v0.2.1 复审与验证报告
 
 日期：2026-11-29  
 目标：TaCZ 枪包 cube 几何 → TML `poly_mesh`  
@@ -8,7 +8,7 @@
 
 ## 1. 结论
 
-v0.2.0 修复了 v0.1.0 中会导致“模型错乱/不可见”的多个真实缺陷，并用独立 TaCZ 字节码 oracle 重新验证了复杂 EOS 模型。
+v0.2.1 修复了 v0.1.0 中会导致“模型错乱/不可见”的多个真实缺陷，并用独立 TaCZ 字节码 oracle 重新验证了复杂 EOS 模型。
 
 - TaCZ 1.2.0 默认包：**70 READY / 0 BLOCKED**（v0.1.0 曾把 2 个负尺寸模型误判为 BLOCKED）。
 - EOS：**24 READY / 1 BLOCKED**；唯一 BLOCKED 是 `eos_chaos` 引用了包内不存在的 `setsentinel` 模型，按依赖缺失隔离，不影响其余枪。
@@ -18,7 +18,7 @@ v0.2.0 修复了 v0.1.0 中会导致“模型错乱/不可见”的多个真实�
 
 ## 2. v0.1.0 的实际缺陷与修复
 
-| 严重度 | v0.1.0 缺陷 | v0.2.0 修复 | 回归证据 |
+| 严重度 | v0.1.0 缺陷 | v0.2.1 修复 | 回归证据 |
 |---|---|---|---|
 | P0 | `gun_and_hand` / `gun_and_righthand` 被当成手部，整棵枪身子树被保护，EOS 6 把枪 0 mesh，却仍写 `model_type:"mesh"` 且验证通过 | 只保护精确 hand marker（`lefthand_pos`/`righthand_pos`/`thirdperson_hand`，以及确实有 cube 的 `lefthand`/`righthand`）；复合父节点不传播 | `chasing_light` 0 → 44 mesh / 14556 verts；`clover_cross` 0 → 36；markers 仍是 cube |
 | P0 | 0 mesh 仍写 mesh 路由，verify PASS | audit 将 0 mesh 判 BLOCKED；CLI 拒绝写；verify 断言 `converted>0`、至少 1 个 mesh、每预期骨骼一个 mesh | `chasing_light` 44 mesh / 328 项 PASS；合成 0-mesh 负例被拒绝 |

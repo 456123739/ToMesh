@@ -2,7 +2,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.2.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.2.1`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
@@ -204,7 +204,7 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 ## 已知限制
 
 - **未在真实 Minecraft 中运行**：本工作区没有可启动的 Minecraft 客户端；离线验证只覆盖格式/结构/CPU bake/软件渲染。
-- **负 cube 尺寸**：v0.2.0 已按 TaCZ `BedrockCubeBox` 行为支持，并对每个面自适应选择绕序，使 TML VBO 的法线朝外。EOS 的 14 个负尺寸 cube 已通过独立 TaCZ 字节码 oracle。
+- **负 cube 尺寸**：v0.2.1 已按 TaCZ `BedrockCubeBox` 行为支持，并对每个面自适应选择绕序，使 TML VBO 的法线朝外。EOS 的 14 个负尺寸 cube 已通过独立 TaCZ 字节码 oracle。
 - **LOD / 配件**：默认只转枪主体 display；`lod` 模型和配件 display 保持原样。4 个未被 index 引用的 EOS display 会按 TaCZ 行为忽略并在报告里提示。
 - **功能骨骼子树**：`safe` 默认保留 `magazine`、`additional_magazine`、`ocular`、`division`、`muzzle_flash` 等整个功能子树为 cube；`--convert-special` / `--strategy all` 才 mesh 化。
 - **0 mesh**：转换结果为 0 个 `poly_mesh` 时直接 `BLOCKED`，不会写 `model_type:"mesh"` 骗过验证。
