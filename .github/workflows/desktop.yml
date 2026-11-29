@@ -1,0 +1,125 @@
+name: Native desktop build
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: Also build and smoke-test the optional Linux executable
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'ToMeshDesktop.py'
+      - 'tomesh/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'ToMeshDesktop.py'
+      - 'tomesh/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows native runtime and real GUI smoke
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install --disable-pip-version-check numpy pillow pyinstaller
+      - name: Unit tests (no local reference probes)
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build standalone Windows executable
+        run: python packaging/build_desktop.py
+      - name: Prepare synthetic ZIP beside copied executable
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ToMesh desktop smoke'
+          python packaging/make_smoke_pack.py "$root"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath dist/desktop/ToMesh.exe -Destination (Join-Path $root 'ToMesh.exe')
+          "TOMESH_SMOKE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+      - name: Run real Windows GUI with Python removed from PATH
+        shell: pwsh
+        run: |
+          ./packaging/run_windows_smoke.ps1 -Executable (Join-Path $env:TOMESH_SMOKE_ROOT 'ToMesh.exe') -Root $env:TOMESH_SMOKE_ROOT
+      - name: Upload Windows standalone executable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Windows-x64
+          path: dist/desktop/ToMesh.exe
+          if-no-files-found: error
+      - name: Upload real GUI screenshots and service evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Windows-GUI-smoke
+          path: |
+            ${{ runner.temp }}/ToMesh desktop smoke/smoke-output/
+            ${{ runner.temp }}/ToMesh desktop smoke/ToMesh-output/
+            ${{ runner.temp }}/ToMesh desktop smoke/fixture.json
+          if-no-files-found: warn
+
+  linux:
+    name: Optional Linux native runtime and Tk smoke
+    if: github.event_name == 'workflow_dispatch' && inputs.linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install native desktop/build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+          python -m pip install --disable-pip-version-check numpy pillow pyinstaller
+      - name: Unit tests (no local reference probes)
+        run: |
+          python -m unittest discover -s tests -p 'test_*.py' -v
+          python -m unittest discover -s packaging -p 'test_*.py' -v
+      - name: Build standalone Linux executable
+        run: python packaging/build_desktop.py
+      - name: Prepare fixture beside executable
+        run: |
+          python packaging/make_smoke_pack.py "$RUNNER_TEMP/ToMesh desktop smoke"
+          cp dist/desktop/ToMesh "$RUNNER_TEMP/ToMesh desktop smoke/ToMesh"
+      - name: Drive real Tk window and capture screen
+        run: |
+          env -u PYTHONHOME -u PYTHONPATH -u VIRTUAL_ENV -u TCL_LIBRARY -u TK_LIBRARY PATH=/usr/bin:/bin xvfb-run -a -s '-screen 0 1280x960x24' "$RUNNER_TEMP/ToMesh desktop smoke/ToMesh" --smoke-test "$RUNNER_TEMP/ToMesh desktop smoke"
+      - name: Upload Linux standalone executable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Linux-x64
+          path: dist/desktop/ToMesh
+          if-no-files-found: error
+      - name: Upload Linux GUI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Linux-GUI-smoke
+          path: |
+            ${{ runner.temp }}/ToMesh desktop smoke/smoke-output/
+            ${{ runner.temp }}/ToMesh desktop smoke/ToMesh-output/
+            ${{ runner.temp }}/ToMesh desktop smoke/fixture.json
+          if-no-files-found: warn

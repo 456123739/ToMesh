@@ -1,103 +1,74 @@
-# ToMesh 转换与验证报告
+# ToMesh v0.2.0 复审与验证报告
 
 日期：2026-11-29  
-工具版本：`0.1.0`  
-目标：TaCZ 枪包 cube 几何 → TML `poly_mesh`
+目标：TaCZ 枪包 cube 几何 → TML `poly_mesh`  
+输入回归：TaCZ 1.2.0 默认包 + EOS_Dawn Goddess Lab ver1.1.1-hotfix1
 
-> 本报告记录本地验证环境。`reference/`、`build/`、DB Long/AK47 测试包是本地只读参考/第三方资产衍生品，已从公开仓库排除；仓库只发布 ToMesh 自有代码与合成探针。
+> 本报告记录本地验证环境。`reference/`、`build/`、TaCZ 默认包/EOS 的转换产物属于本地只读参考或第三方资产衍生品，已从公开仓库排除。仓库只发布 ToMesh 自有代码、合成探针和打包产物。
 
-## 结论
+## 1. 结论
 
-已完成一条可离线执行、可审计、可重复的转换链，并产出 4 个可直接放进 `tacz` 目录测试的枪包：
+v0.2.0 修复了 v0.1.0 中会导致“模型错乱/不可见”的多个真实缺陷，并用独立 TaCZ 字节码 oracle 重新验证了复杂 EOS 模型。
 
-| 产物 | 用途 | 规模 | 离线验证 |
+- TaCZ 1.2.0 默认包：**70 READY / 0 BLOCKED**（v0.1.0 曾把 2 个负尺寸模型误判为 BLOCKED）。
+- EOS：**24 READY / 1 BLOCKED**；唯一 BLOCKED 是 `eos_chaos` 引用了包内不存在的 `setsentinel` 模型，按依赖缺失隔离，不影响其余枪。
+- EOS 24 个可读模型、21,851 个 cube 的 cube 面全部与 TaCZ 编译字节码一致：最大位置误差 `2.1e-6` block、UV `2.5e-8`、法线 `8.1e-6`、`bad=0`。
+- `chasing_light` 44 mesh / 3639 faces、`eos_helenas_nail` 47 mesh / 4449 faces（含负尺寸）、`wa2000` 8 mesh / 2304 faces 的转换输出，对 TML bake 的 **signed normal bad faces = 0**。
+- 原生桌面程序：Linux 单文件可执行（PyInstaller，42 MB）已在真实 Tk 窗口中通过 smoke、截图、源包不变、1 supported + 1 blocked 部分转换；运行时 `PATH=/usr/bin:/bin`，不依赖 Python。Windows `.exe` 由 GitHub Actions `windows-latest` 用同一脚本构建并做同样的真实窗口 smoke。
+
+## 2. v0.1.0 的实际缺陷与修复
+
+| 严重度 | v0.1.0 缺陷 | v0.2.0 修复 | 回归证据 |
 |---|---|---|---|
-| `dist/ToMeshProbe_mesh.zip` | 最小合成探针，先验证 TML 能否加载 mesh | 2 mesh / 96 顶点 / 24 面 | 28 项结构/几何 + Java 探针 + 视觉 A/B |
-| `dist/db_long_minimal.zip` | 真实枪 DB Long，只转一个骨骼 | 1 mesh / 748 顶点 / 187 面 | 24 项 + Java 探针 + 视觉 A/B |
-| `dist/db_long_safe.zip` | DB Long，所有安全枪身骨骼 | 9 mesh / 4012 顶点 / 1003 面 | 80 项 + Java 探针 + 视觉 A/B |
-| `dist/ak47_safe.zip` | 复杂枪 AK47，33 个骨骼 | 33 mesh / 8264 顶点 / 2066 面 | 265 项 + Java 探针 + 视觉 A/B |
+| P0 | `gun_and_hand` / `gun_and_righthand` 被当成手部，整棵枪身子树被保护，EOS 6 把枪 0 mesh，却仍写 `model_type:"mesh"` 且验证通过 | 只保护精确 hand marker（`lefthand_pos`/`righthand_pos`/`thirdperson_hand`，以及确实有 cube 的 `lefthand`/`righthand`）；复合父节点不传播 | `chasing_light` 0 → 44 mesh / 14556 verts；`clover_cross` 0 → 36；markers 仍是 cube |
+| P0 | 0 mesh 仍写 mesh 路由，verify PASS | audit 将 0 mesh 判 BLOCKED；CLI 拒绝写；verify 断言 `converted>0`、至少 1 个 mesh、每预期骨骼一个 mesh | `chasing_light` 44 mesh / 328 项 PASS；合成 0-mesh 负例被拒绝 |
+| P0 | 负尺寸 cube 被拒绝 | 移除 guard；按每个面的 `cross · declared_normal` 自适应决定是否反向绕序 | EOS 14 个负尺寸 cube 与 TaCZ oracle 全匹配；Helena signed-normal bad=0（v0.1.0 有 6 个面 -1） |
+| P0 | `uv_rotation` 被过度拒绝 | TaCZ `FaceItem` 不读取该字段；转换器按 Gson 行为忽略并报告 | EOS 541 面 / 9 枪不再 BLOCKED |
+| P0 | 一把缺失外部模型的枪让整包 audit 中止 | `_audit` 逐枪 try/except，写完整 BLOCKED 记录继续 | EOS 24 READY + `eos_chaos` BLOCKED，报告完整生成 |
+| P1 | verify 用 `abs(dot)`，法线反向也 PASS | signed normal；`min_normal_signed_dot > 0.999` | TML vs TaCZ oracle signed bad=0 |
+| P1 | mixed existing mesh 直接 `ok=True skipped` | 先逐面比较原 `poly_mesh`，再比较 cube；n-gon 参考按同一 ear-clipping 三角化 | 合成 mixed/n-gon 测试通过 |
+| P1 | 视觉模拟把动画平移放在旋转后；手部 marker 用枪贴图绘制；`abs` 光照；stable depth bias 抹平差异 | 平移并入骨骼 T；忽略 hand marker；signed headlight；删除 stable 通过判定；视觉只作 advisory | WA2000/Chasing 预览不再出现手部贴图块和错位；A/B 指标原样报告 |
+| P1 | 动画采样忽略 `pre`/`post`/`lerp_mode` | 新增 `tomesh/anim.py`，按 TaCZ `writeBedrock*` 语义处理块单位、度数、`pre`/`post`、linear/Catmull-Rom | EOS `pre` 1832 / `post` 16204 / catmullrom 15148 不再静默丢失 |
+| P1 | 合并分析只比较通道类型集合 | `audit._signature` 序列化完整 keyframe payload | 不同关键帧的骨骼不再被误报为同组 |
+| P2 | 资源 id 可 `..` 逃逸；zip 无预算；`write_pack` 可写回源内 | 校验 namespace/path、拒绝绝对/`..`、zip 4 GiB/单文件/压缩比预算、拒绝输出在源包内 | 路径/zip 单元测试 |
+| P2 | 4 个未被 index 引用的 EOS display 未说明 | 扫描并警告“按 TaCZ 行为忽略”，不误转 | EOS 扫描警告 |
 
-全部产物的稳定视觉 A/B 指标为 **MAE 0.00000、内部差异 0.000%、轮廓 IoU ≈ 1.0**。原始差异只出现在共面深度平局；稳定渲染后消失。
+## 3. 独立验证链
 
-> 离线验证不能替代 Minecraft 实机。它证明格式、索引、UV、几何 bake、骨骼/手部保护和软件渲染一致；GL 状态、VBO 上传、光影、动画控制器仍需游戏内 A/B。
+1. **TaCZ 1.2.0 编译字节码 cube oracle**  
+   `build/eos-review/oracle/full_geo_check.py <gun>`：直接实例化 TaCZ 的 `BedrockCubeBox` / `BedrockCubePerFace` / `BedrockPart`，比较每个 cube 的 6 个面、UV、native 法线。  
+   EOS 24 个模型全部 `bad=0`。
+2. **TML 0.1.8 构造器探针**  
+   `verification/compare_geo.py`：未修改的 `PolyMesh.java` 与官方 0.1.8 JAR 数组必须完全一致，再与 Python bake 比较。  
+   `verification/check_tacz_cube.py`：box/mirror/per-face UV/45° 旋转与 TaCZ 字节码一致。
+3. **转换输出 signed-normal oracle**  
+   `build/eos-review/oracle/compare_output.py <gun>`：把转换后的 TML bake 与 TaCZ oracle 逐面比较，`signed_normal_bad_faces` 必须为 0。  
+   WA2000 / Chasing Light / Helena 均为 0。
+4. **结构/几何/字节不变**  
+   转换命令内置：zip CRC、`model_type`、模型/贴图/动画字段、未修改文件 SHA256、骨骼名字/pivot/parent、单个 `poly_mesh`、三角/四边、索引/UV、手部/功能骨骼、0 mesh、signed normal。
+5. **桌面真实窗口 smoke**  
+   `--smoke-test` 启动真实 Tk mainloop，扫描合成 ZIP（1 supported + 1 blocked），审计、选择支持枪、转换、截图，并校验源包未变。  
+   Linux 原生 exe 已通过；Windows exe 由 CI 运行同一 smoke。
 
-## 版本基准
+## 4. 仍然存在的限制
 
-- **TML 0.1.8**：commit `a3faaaf45ed956351278a5b6f86b4140f48439ea`，官方 Forge 1.20.1 JAR（CurseForge 9014965 / Modrinth `PGQI9VTN`，SHA256 `fcded6b5…a9eb`）。`mods.toml` 声明 TaCZ `[1.1.0,)`。
-- **TML 0.2.1-hotfix**：commit `507adf5`，对应 TaCZ 1.2.0。0.2.0 的更新说明才加入 TaCZ 1.2.0 支持；0.1.8 不能宣称兼容 TaCZ 1.2.0。
-- 两个版本的 `PolyMesh` 构造/烘焙逻辑一致；0.2.1 只改了 VBO 矩阵和 Consumer 双面辅助。
+- **没有真实 Minecraft 启动**：以上是 CPU/字节码/软件渲染证据，不是游戏内 GL/VBO/光影/动画控制器证明。必须做游戏内 A/B。
+- **Windows exe 尚未本地验证**：Linux 原生 exe 已实测；Windows 由 GitHub Actions 构建并 smoke，需以该 workflow 的 artifact 为准。
+- **视觉 A/B 只是辅助**：软件渲染与 Minecraft 不同；它用于发现几何/UV/法线/动画采样的大错，不能证明实机画面。
+- **外部命名空间依赖**：如 EOS `eos_chaos` 的 `setsentinel` 模型缺失，工具会隔离并报告，不能凭空转换。
+- **LOD、配件 display** 默认不转；功能子树默认保留 cube。
+- **未索引 display** 按 TaCZ 行为忽略并警告。
+- 公开仓库不包含 TaCZ/TML 参考源码、JAR、默认包/EOS 转换产物。
 
-## 五条硬约束的落实
+## 5. 复现命令
 
-1. **直接对齐 TML 读取的 `poly_mesh`**
-   - 每骨骼一个对象：`normalized_uvs` / `positions` / `normals` / `uvs` / `polys`。
-   - corner `[positionIndex, normalIndex, uvIndex]`，0-based、独立索引。
-   - 不写 `models/*.json`，不依赖 TaCZ 原生加载器。
-2. **每骨骼单一 mesh**
-   - 同骨骼全部 cube 合并；已有 `poly_mesh` 也合并；绝不输出数组。
-   - DB Long safe 生成 9 个 mesh 对象，AK47 生成 33 个；每个骨骼恰好一个。
-3. **只输出三角形/四边形**
-   - cube 面为四边形；已有 n-gon 输出前 ear-clipping 三角化；输出端强制 `len(poly) ∈ {3,4}`。
-4. **手部保持 cube**
-   - 手部节点及后代保留 cube；词边界匹配，`handguard` 不误判；手部已有 mesh 直接报错。
-5. **枪械 display 写 `model_type: "mesh"`**
-   - 只改 `display/guns/*.json`；配件不动；同时保留 0.1.8 与 0.2.1 路由。
-
-## 关键决策
-
-### 策略：默认全量安全骨骼，不跨骨骼合并
-
-- cube 与 mesh 的面数/顶点量相同，转换不会造成顶点膨胀；少转骨骼只减少 mesh 对象数，收益有限。
-- 选择性转换用于风险控制：手部/功能骨骼保留 cube；共面严重的骨骼可 `--bone` 灰度。
-- 不合并“动画通道相同”的骨骼：会改骨骼名、pivot、父子路径，破坏 TaCZ 动画/配件/可见性查找。
-- `minimal` 自动选 cube 最多的安全骨骼；`safe` 转全部非手部/非功能骨骼；`all` 连功能骨骼一起转（手部永远跳过）。
-
-### 精度
-
-- 最短 1–9 位十进制，保证 float32 逐比特回读；编码时搜索相邻 float32，使 TML 的 `(position - pivot)` 误差最小。
-- 实测最大位置误差 `6e-8` blocks，UV 误差 0；比固定 9 位更小。
-
-### 逐面 UV 的 TaCZ 怪癖
-
-TaCZ 1.1.6/1.2.0 的 `FaceUVsItem.getFace` 对 `east/west`、`up/down` **互换读取**。转换器刻意复现该行为；否则游戏内贴图会左右/上下错位。已用 TaCZ 字节码探针逐顶点验证。
-
-### 法线
-
-TML 0.1.8 的 VBO 使用 `bakedN`，Consumer 路径又对法线取负；两条路径符号本身相反。默认反向绕序，使 **VBO 法线朝外**（性能路径正确）；`--no-reverse-winding` 可翻转，但 VBO 法线会朝内。该取舍已写入 README。
-
-## 独立验证链
-
-| 层 | 命令 | 结果 |
-|---|---|---|
-| 单元测试 | `python3 -m unittest discover -s tests` | 14/14 通过 |
-| TaCZ 字节码 cube 面 | `python3 verification/check_tacz_cube.py` | box/mirror/per-face UV 完全一致；45° 旋转最大 `3.0e-8` blocks |
-| TML 官方/源码构造器 | `python3 verification/compare_geo.py OUT.geo.json` | source == official；最大 `5.6e-8` |
-| 结构/几何/字节不变 | 转换命令内置 | 24–265 项全过 |
-| 视觉 A/B | `--visual` | 稳定 MAE 0、内部差异 0、IoU ≈ 1 |
-
-## 默认包审计
-
-TaCZ 1.2.0 默认包 70 把枪，`--strategy safe`：
-
-- **68 READY**
-- **2 BLOCKED**：`minigun`、`spas_12`，负 cube 尺寸；当前明确拒绝，不产出错误几何。
-
-完整报告：`build/reports/all/tacz_default_gun-all-safe-readiness.md`（771 KB）。
-
-## 未完成/限制
-
-- 未在真实 Minecraft 中启动测试；必须按 README 的游戏内清单做 A/B。
-- 负 cube 尺寸未支持（2/70）。
-- LOD、配件 display 默认不转；已有 `poly_mesh` 只做结构检查。
-- 共面/穿插骨骼可能有极细 z-fighting；建议 `--bone` 灰度。
-- 修改过的 display JSON 会丢失原 JSONC 注释（字段不变）。
-- 0.1.8 不读取 `meshy:materials`；多材质不在本版本范围。
-
-## 交付目录
-
-- 工具：`ToMesh.py`、`tomesh/`、`dist/ToMesh.pyz`
-- 测试包：`dist/*.zip`、`dist/ToMeshProbe_source.zip`
-- 报告：`dist/reports/`、`build/reports/`
-- 视觉图：`build/visual/`
-- 只读参考：`reference/`
-- 使用说明：`README.md`
+```bash
+python3 -m unittest discover -s tests -v
+python3 verification/check_tacz_cube.py
+python3 verification/check_probe.py
+python3 ToMesh.py audit <pack.zip> --strategy safe
+python3 ToMesh.py convert <pack.zip> --gun wa2000 --visual
+# EOS 开发环境（需要本地 /tmp/tacz120/all）：
+python3 <local>/build/eos-review/oracle/full_geo_check.py wa2000
+python3 <local>/build/eos-review/oracle/compare_output.py wa2000
+```

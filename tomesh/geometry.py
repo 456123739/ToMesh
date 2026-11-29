@@ -53,19 +53,40 @@ FACE_NORMALS = {'east': [1,0,0], 'west': [-1,0,0], 'down': [0,-1,0],
 # FaceItem for east/west and up/down. Reproduce the quirk exactly.
 FACE_UV_LOOKUP = {'east':'west','west':'east','up':'down','down':'up',
                   'north':'north','south':'south'}
-HAND_TOKENS = ('hand', 'arm')
-HAND_RE = re.compile(r'(^|[_\W])((left|right)?(hand|arm))([_\W]|$)', re.IGNORECASE)
+# TaCZ registers functional hand renderers for these exact marker nodes.
+# Do NOT protect arbitrary ancestors such as `gun_and_hand`: EOS uses those as
+# compound gun+hand roots and protecting their subtree would disable the gun.
+HAND_MARKER_RE = re.compile(r'^(left|right|thirdperson)[_ ]?hand(?:_pos)?$', re.IGNORECASE)
+HAND_BODY_RE = re.compile(r'^(left|right)[_ ]?hand$', re.IGNORECASE)
 SPECIAL_TOKENS = ('ocular', 'division', 'scope', 'lens', 'muzzle', 'magazine',
                   'bullet', 'shell', 'attachment', 'camera', 'view', 'laser',
                   'illuminated', 'translucent', 'thirdperson')
+# Functional roots whose whole subtree is owned by a TaCZ FunctionalRenderer.
+# Keep them as cubes in the conservative `safe` strategy; --convert-special /
+# --strategy all opts into meshing them.
+SPECIAL_SUBTREE_ROOTS = ('additional_magazine', 'magazine', 'magazine_bullet',
+                         'ocular', 'ocular_ring', 'division', 'muzzle_flash')
 
 
 def protected_bones(bones, extra=()):
-    protected = {b['name'] for b in bones
-                 if HAND_RE.search(b['name']) or b['name'] in extra}
+    """Protect only real hand markers, never compound `*_and_hand` roots."""
+    by_name = {b['name']: b for b in bones}
+    roots = set()
+    for b in bones:
+        name = b['name']
+        if name in extra:
+            roots.add(name); continue
+        if HAND_MARKER_RE.match(name):
+            # `*_pos` markers are always hand anchors; other hand nodes only
+            # if they actually carry hand geometry.
+            if name.lower().endswith('_pos') or b.get('cubes') or b.get('poly_mesh'):
+                roots.add(name)
+        elif HAND_BODY_RE.match(name) and b.get('cubes'):
+            roots.add(name)
+    protected = set(roots)
     while True:
-        descendants = {b['name'] for b in bones if b.get('parent') in protected}
-        new = descendants - protected
+        children = {b['name'] for b in bones if b.get('parent') in protected}
+        new = children - protected
         if not new:
             return protected
         protected.update(new)
@@ -119,8 +140,8 @@ def cube_faces(cube, bone, tex_width, tex_height):
         raise ConversionError(f'Unsupported cube fields: {sorted(unknown)}')
     origin = [f32(x) for x in vector(cube.get('origin'), where='cube.origin')]
     size = [f32(x) for x in vector(cube.get('size'), where='cube.size')]
-    if any(x < 0 for x in size):
-        raise ConversionError('Negative cube dimensions are not supported')
+    # Negative dimensions are legal in TaCZ/Bedrock; BedrockCubeBox handles
+    # them by reversing the box. Do not reject them.
     pivot = [f32(x) for x in vector(bone.get('pivot',[0,0,0]), where='bone.pivot')]
     rotated = cube.get('rotation') is not None
     rotation = vector(cube['rotation'], where='cube.rotation') if rotated else [0.0,0.0,0.0]
@@ -159,8 +180,13 @@ def cube_faces(cube, bone, tex_width, tex_height):
             raise ConversionError(f'Unsupported UV face(s): {sorted(set(uv)-set(FACE_VERTICES))}')
         authored = {}
         for name, face in uv.items():
-            if not isinstance(face, dict) or set(face)-{'uv','uv_size','material_instance'}:
-                raise ConversionError(f'Unsupported per-face UV properties on {name}')
+            if not isinstance(face, dict):
+                raise ConversionError(f'Per-face UV {name!r} must be an object')
+            # TaCZ's FaceItem only reads uv/uv_size; Gson silently ignores
+            # extra authoring fields such as uv_rotation. Match that behavior.
+            unsupported = set(face) - {'uv','uv_size','material_instance','uv_rotation'}
+            if unsupported:
+                raise ConversionError(f'Unsupported per-face UV properties on {name}: {sorted(unsupported)}')
             if face.get('material_instance') not in (None, '', 'default'):
                 raise ConversionError('Per-face material_instance is not supported')
             a, b = [f32(x) for x in vector(face.get('uv'), 2, 'face.uv')]
@@ -261,7 +287,18 @@ class MeshBuilder:
             # Supply the native (Y-down) normal. TML ignores it while
             # FORCE_FLAT_SHADING is on, but keep it meaningful.
             normal = [face['normal'][0], -face['normal'][1], face['normal'][2]]
-            self.face(positions, uvs, normal)
+            # TaCZ face winding is not guaranteed outward for negative-size or
+            # mirrored/rotated boxes. TML computes its VBO normal as
+            # -cross(TaCZ winding). Reverse only when the raw winding is
+            # outward, so the resulting VBO normal always matches the declared
+            # outward normal. This is per-face, not unconditional.
+            raw = cross(subtract(face['local'][1], face['local'][0]),
+                        subtract(face['local'][2], face['local'][0]))
+            if self.reverse_winding:
+                reverse = sum(raw[i] * face['normal'][i] for i in range(3)) > 0
+            else:
+                reverse = False
+            self.face(positions, uvs, normal, reverse=reverse)
 
     def add_existing(self, mesh, width, height):
         validate_mesh(mesh)
@@ -357,9 +394,9 @@ def validate_mesh(mesh, *, output=False):
     return sum(4 if len(p)==3 else len(p) for p in mesh['polys'])
 
 
-def bake_mesh(mesh, pivot, width, height):
+def bake_mesh(mesh, pivot, width, height, *, allow_ngons=False):
     """Float32 mirror of TML 0.1.8/0.2.x PolyMesh; for offline comparison."""
-    validate_mesh(mesh, output=True)
+    validate_mesh(mesh, output=not allow_ngons)
     positions = [[f32(v) for v in p] for p in mesh['positions']]
     result = []
     for poly in mesh['polys']:

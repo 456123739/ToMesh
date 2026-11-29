@@ -6,8 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tomesh.geometry import (bake_mesh, compact_float, cube_faces,
-                             f32, protected_bones, triangulate, validate_mesh)
+from tomesh.geometry import (bake_mesh, compact_float, cross, cube_faces,
+                             f32, protected_bones, subtract, triangulate, validate_mesh)
 from tomesh.jsonio import ConversionError, loads
 from tomesh.model import convert_geometry, parse_geometry
 
@@ -153,6 +153,35 @@ class PolygonTests(unittest.TestCase):
             validate_mesh(mesh, output=True)
 
 
+class NegativeAndQuirkTests(unittest.TestCase):
+    def test_negative_size_keeps_signed_normal_outward(self):
+        doc = simple_doc()
+        cube = doc['minecraft:geometry'][0]['bones'][0]['cubes'][0]
+        cube['size'] = [-1, 1, 1]
+        cube['origin'] = [0, 0, 0]
+        cube['pivot'] = [0, 0, 0]
+        cube['rotation'] = [0, 0, 0]
+        info = parse_geometry(doc)
+        new_doc, stats = convert_geometry(info, strategy='all')
+        out = parse_geometry(new_doc)
+        mesh = out['by_name']['root']['poly_mesh']
+        baked = bake_mesh(mesh, [0, 0, 0], 16, 16)
+        ref = cube_faces(cube, info['by_name']['root'], 16, 16)
+        self.assertTrue(ref)
+        for face, verts in zip(ref, baked[::4]):
+            dot = sum(face['normal'][i]*verts['normal'][i] for i in range(3))
+            self.assertGreater(dot, 0.999)
+
+    def test_uv_rotation_is_ignored_like_tacz(self):
+        doc = simple_doc()
+        cube = doc['minecraft:geometry'][0]['bones'][0]['cubes'][0]
+        cube['uv'] = {'east': {'uv': [0, 0], 'uv_size': [2, 2], 'uv_rotation': 90}}
+        info = parse_geometry(doc)
+        faces = cube_faces(cube, info['by_name']['root'], 16, 16)
+        # TaCZ's FaceUVsItem.getFace swaps east -> west.
+        self.assertEqual([f['face'] for f in faces], ['west'])
+
+
 class ExistingMeshTests(unittest.TestCase):
     def test_ngon_is_triangulated_and_merged(self):
         doc = simple_doc()
@@ -176,12 +205,16 @@ class ExistingMeshTests(unittest.TestCase):
 class ProtectionTests(unittest.TestCase):
     def test_hand_boundaries(self):
         bones = [{'name': n} for n in
-                 ['righthand_pos','rightHand','lefthand_pos','thirdperson_hand',
-                  'handguard','armature','rear_steel']]
+                 ['righthand_pos','lefthand_pos','thirdperson_hand',
+                  'gun_and_hand','416d','handguard','armature','rear_steel']]
+        bones.append({'name': 'rightHand', 'cubes': [{'dummy': 1}]})
+        bones.append({'name': 'gun_and_hand', 'cubes': []})
         p = protected_bones(bones)
         self.assertIn('righthand_pos', p)
-        self.assertIn('rightHand', p)
-        self.assertIn('thirdperson_hand', p)
+        self.assertIn('lefthand_pos', p)
+        self.assertIn('rightHand', p)  # body bone with hand cubes
+        self.assertNotIn('gun_and_hand', p)
+        self.assertNotIn('416d', p)
         self.assertNotIn('handguard', p)
         self.assertNotIn('armature', p)
 

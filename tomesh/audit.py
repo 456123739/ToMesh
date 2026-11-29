@@ -5,15 +5,16 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .geometry import (SPECIAL_TOKENS, HAND_TOKENS, protected_bones,
-                       validate_mesh)
+from .geometry import SPECIAL_TOKENS, protected_bones, validate_mesh
 from .jsonio import ConversionError, digest
 from .model import (Pack, DisplayRef, animation_bones, bone_children,
                     convert_geometry, descendants, parse_geometry)
 
 
-def _signature(channels):
-    return json.dumps(sorted(channels), sort_keys=True, separators=(',', ':'))
+def _signature(payload):
+    # payload is {animation_name: channels}; compare all keyframe data, not
+    # merely the set of channel names.
+    return json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str)
 
 
 def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
@@ -26,6 +27,17 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
     tw, th = info['texture_width'], info['texture_height']
     anim = pack.load_animation(ref.animation_id) if ref.animation_id else None
     anim_map = animation_bones(anim) if anim else {}
+    # Preserve the actual keyframe data, not just channel kinds. The old
+    # merge analysis compared only {'rotation'} vs {'position'} and claimed
+    # unrelated bones were equivalent.
+    anim_payload = {}
+    if isinstance(anim, dict) and isinstance(anim.get('animations'), dict):
+        for aname, adoc in anim['animations'].items():
+            if not isinstance(adoc, dict):
+                continue
+            for bname, channels in (adoc.get('bones') or {}).items():
+                if isinstance(channels, dict):
+                    anim_payload.setdefault(bname, {})[aname] = channels
     anim_path = pack.animation_path(ref.animation_id) if ref.animation_id else None
     tex_path = pack.texture_path(ref.texture_id) if ref.texture_id else None
     bones = info['bones']
@@ -46,7 +58,9 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
     for b in bones:
         c, m = bool(b.get('cubes')), b.get('poly_mesh') is not None
         mixed['mixed' if c and m else 'cubes_only' if c else 'mesh_only' if m else 'empty'] += 1
+    notes = []
     rows = []
+    uv_rotation_faces = 0
     for bone in bones:
         name = bone['name']
         cubes = bone.get('cubes') or []
@@ -56,6 +70,11 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
         if bone.get('poly_mesh') is not None: flags.append('existing-mesh')
         if any('rotation' in c for c in cubes): flags.append('cube-rotation')
         if any(isinstance(c.get('uv'), dict) for c in cubes): flags.append('per-face-uv')
+        rot_faces = sum(1 for c in cubes if isinstance(c.get('uv'), dict)
+                        for face in c['uv'].values() if isinstance(face, dict) and 'uv_rotation' in face)
+        if rot_faces:
+            uv_rotation_faces += rot_faces
+            flags.append(f'uv-rotation-ignored×{rot_faces}')
         if any(c.get('mirror') for c in cubes) or bone.get('mirror'): flags.append('mirror')
         if any(c.get('inflate') for c in cubes): flags.append('inflate')
         if any(any(float(x) == 0 for x in c.get('size', [])) for c in cubes): flags.append('zero-size')
@@ -75,7 +94,7 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
     for bone in bones:
         if bone.get('poly_mesh') is not None or not bone.get('cubes'):
             continue
-        sig = _signature(anim_map.get(bone['name'], []))
+        sig = _signature(anim_payload.get(bone['name'], {}))
         groups[sig].append(bone)
     merge_groups = []
     for sig, group in groups.items():
@@ -116,7 +135,10 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
         warnings.append('existing poly_mesh data present; the converter merges it into the single per-bone mesh')
     if conv_error:
         warnings.append(f'conversion estimate failed: {conv_error}')
-    notes = []
+    if est is not None and est.get('converted') == 0 and any(r['cubes'] for r in rows):
+        warnings.append('转换结果为 0 个 mesh：所有有几何的骨骼都被保护或跳过；拒绝写 model_type=mesh')
+    if uv_rotation_faces:
+        notes.append(f'{uv_rotation_faces} 个逐面 UV 含 uv_rotation；TaCZ FaceItem 不读取该字段，转换器按游戏行为忽略它')
     if orphan_channels:
         notes.append(f'animation references bones absent from this geometry (TaCZ ignores them): {orphan_channels}')
     if ref.display.get('use_default_animation'):
@@ -127,6 +149,8 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
     if warnings or conv_error:
         verdict = 'CAUTION'
     if conv_error or not geo_path.exists() or (tex_path and not tex_path.exists()):
+        verdict = 'BLOCKED'
+    if est is not None and est.get('converted') == 0 and any(r['cubes'] for r in rows):
         verdict = 'BLOCKED'
     # Build recommendation.
     convertible = [r for r in rows if r['cubes'] and not r['protected']
@@ -157,6 +181,34 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
         'display_hash': digest(ref.display_path.read_bytes()),
         'model_hash': digest(geo_path.read_bytes()) if geo_path.exists() else None,
     }
+
+
+
+def blocked_audit(ref, exc, strategy='safe', convert_special=False):
+    """A complete audit record for a gun that could not even be inspected.
+
+    Keeping this shape lets the Markdown/JSON/HTML report continue instead of
+    aborting the whole pack because one gun references an external namespace.
+    """
+    return {
+        'pack_root': '', 'gunpack_namespace': '',
+        'display_id': ref.display_id, 'index_id': ref.index_id,
+        'model_id': ref.model_id, 'model_path': '',
+        'texture_id': ref.texture_id, 'texture_path': None,
+        'animation_id': ref.animation_id, 'animation_path': None,
+        'texture_size': [0, 0], 'bone_count': 0, 'cube_count': 0,
+        'hand_cubes': 0, 'special_cubes': 0,
+        'mixed': {'cubes_only': 0, 'mesh_only': 0, 'mixed': 0, 'empty': 0},
+        'roots': [], 'protected': [], 'special': [],
+        'orphan_channels': [], 'isolated': [], 'merge_groups': [],
+        'rows': [], 'estimated': None, 'strategy': strategy,
+        'convert_special': convert_special,
+        'warnings': [f'无法审计：{exc}'],
+        'notes': ['该枪未转换；其余枪械不受影响。'],
+        'verdict': 'BLOCKED', 'recommended': '先补齐该枪的模型/贴图/动画依赖',
+        'display_hash': '', 'model_hash': None,
+    }
+
 
 
 def render_markdown(audits, *, tool_version='0.1.0', target='TML 0.1.8 + 0.2.1'):

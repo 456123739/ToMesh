@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from .geometry import (bake_mesh, compact_float, cross, cube_faces, f32,
-                       subtract, unit, validate_mesh)
+                       subtract, triangulate, unit, validate_mesh)
 from .jsonio import ConversionError, digest, loads
 from .model import Pack, load_pack, parse_geometry, protected_bones
 
@@ -43,54 +43,94 @@ def _face_key(face):
     return tuple(sorted(tuple(round(float(x), 5) for x in p) for p in face))
 
 
+def _group_baked(mesh, pivot, tw, th):
+    baked = bake_mesh(mesh, pivot, tw, th, allow_ngons=True)
+    groups, cursor = [], 0
+    for poly in mesh['polys']:
+        count = 4 if len(poly) == 3 else len(poly)
+        verts = baked[cursor:cursor+count]; cursor += count
+        if len(poly) == 3:
+            verts = verts[:3]
+        if len(verts) <= 4:
+            groups.append(verts)
+            continue
+        # Existing n-gons are triangulated by the converter before output;
+        # do the same ear-clipping here so reference/output group counts match.
+        pts = [v['pos'] for v in verts]
+        for tri in triangulate(pts):
+            groups.append([verts[i] for i in tri])
+    return groups
+
+
+def _compare_group_lists(ref, out, label):
+    if len(ref) != len(out):
+        return {'ok': False, 'error': f'{label}: face count {len(out)} != reference {len(ref)}',
+                'ref_faces': len(ref), 'out_faces': len(out)}
+    max_pos = max_uv = 0.0
+    min_dot = 1.0
+    for r, o in zip(ref, out):
+        if len(r) != len(o):
+            return {'ok': False, 'error': f'{label}: corner count mismatch'}
+        avail = list(range(len(o))); pairs = []
+        for rv in r:
+            j = min(avail, key=lambda k: sum((rv['pos'][d]-o[k]['pos'][d])**2 for d in range(3)))
+            avail.remove(j); pairs.append((rv, j))
+        for rv, j in pairs:
+            d = math.sqrt(sum((rv['pos'][k]-o[j]['pos'][k])**2 for k in range(3)))
+            max_pos = max(max_pos, d)
+            max_uv = max(max_uv, abs(rv['uv'][0]-o[j]['uv'][0]), abs(rv['uv'][1]-o[j]['uv'][1]))
+        dot = sum(r[0]['normal'][k]*o[0]['normal'][k] for k in range(3))
+        min_dot = min(min_dot, dot)
+    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and min_dot > 0.999,
+            'max_position_error_blocks': max_pos, 'max_uv_error': max_uv,
+            'min_normal_signed_dot': min_dot, 'ref_faces': len(ref), 'out_faces': len(out)}
+
+
 def compare_bone(info, bone, converted_mesh, original_mesh=None):
     """Compare output TML bake with TaCZ cube bake for one bone.
 
-    Existing poly_mesh data is currently reported structurally rather than
-    geometry-compared, because it has no independent TaCZ cube reference.
+    For mixed bones, the original poly_mesh is compared first, then cube faces.
+    Signed normals are required; abs(dot) previously let an inverted VBO normal
+    pass silently.
     """
-    if original_mesh is not None:
-        return {'ok': True, 'skipped': 'existing poly_mesh (structural check only)'}
     tw, th = info['texture_width'], info['texture_height']
     pivot = [f32(x) for x in bone.get('pivot', [0, 0, 0])]
+    out_groups = _group_baked(converted_mesh, pivot, tw, th)
+    cursor = 0
+    result = {'ok': True, 'max_position_error_blocks': 0.0, 'max_uv_error': 0.0,
+              'min_normal_signed_dot': 1.0, 'ref_faces': 0, 'out_faces': len(out_groups),
+              'checked_existing_mesh': False}
+    if original_mesh is not None:
+        orig_groups = _group_baked(original_mesh, pivot, tw, th)
+        part = _compare_group_lists(orig_groups, out_groups[:len(orig_groups)], 'existing mesh')
+        result['checked_existing_mesh'] = True
+        result['ref_faces'] += len(orig_groups)
+        if not part['ok']:
+            return part
+        result['max_position_error_blocks'] = max(result['max_position_error_blocks'],
+                                                  part['max_position_error_blocks'])
+        result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
+        result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
+                                              part['min_normal_signed_dot'])
+        cursor = len(orig_groups)
     ref = []
     for cube in bone.get('cubes', []) or []:
         for face in cube_faces(cube, bone, tw, th):
-            ref.append({
-                'local': [[f32(x / 16.0) for x in p] for p in face['local']],
-                'uv': [[f32(u), f32(v)] for u, v in face['uvs']],
-                'normal': unit(face['normal']),
-                'face': face['face'],
-            })
-    baked = bake_mesh(converted_mesh, pivot, tw, th)
-    polys, cursor = [], 0
-    for poly in converted_mesh['polys']:
-        count = 4 if len(poly) == 3 else len(poly)
-        polys.append(baked[cursor:cursor+count]); cursor += count
-    if len(polys) != len(ref):
-        return {'ok': False, 'error': f'face count {len(polys)} != reference {len(ref)}',
-                'ref_faces': len(ref), 'out_faces': len(polys)}
-    max_pos = max_uv = 0.0
-    min_dot = 1.0
-    for r, o in zip(ref, polys):
-        if len(o) != 4:
-            return {'ok': False, 'error': f'non-quad baked polygon ({len(o)})'}
-        avail = list(range(4)); pairs = []
-        for rv in r['local']:
-            j = min(avail, key=lambda k: sum((rv[d]-o[k]['pos'][d])**2 for d in range(3)))
-            avail.remove(j); pairs.append((rv, j))
-        for rv, j in pairs:
-            d = math.sqrt(sum((rv[k]-o[j]['pos'][k])**2 for k in range(3)))
-            max_pos = max(max_pos, d)
-        for idx, (rv, j) in enumerate(pairs):
-            ru = r['uv'][idx]
-            ou = o[j]['uv']
-            max_uv = max(max_uv, abs(ru[0]-ou[0]), abs(ru[1]-ou[1]))
-        dot = sum(r['normal'][k]*o[0]['normal'][k] for k in range(3))
-        min_dot = min(min_dot, abs(dot))
-    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and min_dot > 0.999,
-            'max_position_error_blocks': max_pos, 'max_uv_error': max_uv,
-            'min_normal_abs_dot': min_dot, 'ref_faces': len(ref), 'out_faces': len(polys)}
+            ref.append([{'pos': [f32(x / 16.0) for x in p], 'uv': [f32(u), f32(v)],
+                         'normal': unit(face['normal'])} for p, (u, v) in zip(face['local'], face['uvs'])])
+    part = _compare_group_lists(ref, out_groups[cursor:], 'cube')
+    result['ref_faces'] += len(ref)
+    if not part['ok']:
+        return part
+    result['max_position_error_blocks'] = max(result['max_position_error_blocks'],
+                                              part['max_position_error_blocks'])
+    result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
+    result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
+                                          part['min_normal_signed_dot'])
+    result['ok'] = (result['max_position_error_blocks'] < 2e-6 and
+                    result['max_uv_error'] < 2e-6 and
+                    result['min_normal_signed_dot'] > 0.999)
+    return result
 
 
 def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict):
@@ -142,7 +182,18 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                         bad.append(f'{name}.{key}')
             check(f'{display_id}: bone names/pivots/hierarchy preserved', not bad, ','.join(bad))
         # Conversion-specific checks.
-        converted_bones = {r['name'] for r in a['rows'] if r['name'] in (c.get('stats') or {}).get('converted_bones', [])}
+        stats = c.get('stats') or {}
+        converted_bones = {r['name'] for r in a['rows'] if r['name'] in stats.get('converted_bones', [])}
+        check(f'{display_id}: at least one mesh object',
+              any(b.get('poly_mesh') is not None for b in out_bones.values()))
+        check(f'{display_id}: stats.converted > 0', stats.get('converted', 0) > 0)
+        preexisting = {name for name, sb in src_bones.items()
+                       if sb.get('poly_mesh') is not None and name not in converted_bones}
+        expected_meshes = len(converted_bones) + len(preexisting)
+        actual_meshes = sum(1 for b in out_bones.values() if b.get('poly_mesh') is not None)
+        check(f'{display_id}: one mesh per expected bone',
+              actual_meshes == expected_meshes,
+              f'actual={actual_meshes} expected={expected_meshes}')
         hand_bones = {r['name'] for r in a['rows'] if r['protected']}
         for name in converted_bones:
             ob = out_bones.get(name)
@@ -173,7 +224,13 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                 cmp = compare_bone(src_info, src_bones[name], mesh, src_bones[name].get('poly_mesh'))
                 check(f'{display_id}/{name}: geometry matches TaCZ cube bake', cmp['ok'],
                       f"pos={cmp.get('max_position_error_blocks')} uv={cmp.get('max_uv_error')} "
-                      f"dot={cmp.get('min_normal_abs_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
+                      f"dot={cmp.get('min_normal_signed_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
+        for name in a.get('special', []):
+            ob = out_bones.get(name)
+            sb = src_bones.get(name)
+            if ob and sb and sb.get('cubes') and name not in converted_bones:
+                check(f'{display_id}/{name}: special bone stayed cubed',
+                      bool(ob.get('cubes')) and ob.get('poly_mesh') is None)
         for name in hand_bones:
             ob = out_bones.get(name)
             if not ob:

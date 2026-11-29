@@ -2,7 +2,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.1.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.2.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
@@ -14,6 +14,15 @@
 ## 快速开始
 
 工具放在 `tacz` 目录即可运行，不需要安装依赖：
+
+### 桌面版（推荐给最终用户）
+
+1. 把 `ToMesh.exe`（Windows）放到 `.minecraft/tacz/`，与枪包 ZIP 同级。
+2. 双击 `ToMesh.exe`，程序自动扫描同目录枪包。
+3. 选择枪包 → **审计枪包** → 勾选支持的枪 → **一键转换所选**。
+4. 产物在 `tacz/ToMesh-output/<时间戳>/<枪包>-<枪>-safe.zip`；**源包不会被修改，也不会自动激活**。把输出 ZIP 移到 `tacz/` 并移走原包后再进游戏测试。
+
+Windows 可执行文件由 GitHub Actions 的 Windows runner 用 PyInstaller 构建，内置 Python 运行时，不需要用户安装 Python。Linux 可执行文件可用同一脚本构建。源码运行仍支持命令行：
 
 ```bash
 # 1) 只审计，不写任何转换产物
@@ -160,7 +169,15 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 | `dist/db_long_safe.zip` | 9 骨骼 / 4012 顶点 / 1003 面 | 80/80 通过 | source==official，最大 `5.6e-8` | 全部 `0.00000`，IoU 1.0 |
 | `dist/ak47_safe.zip` | 33 骨骼 / 8264 顶点 / 2066 面 | 265/265 通过 | source==official，最大 `5.0e-8` | 全部 `0.00000`，IoU 1.0 |
 
-> 视觉 A/B 是离线软件渲染，不等于 Minecraft 实机。它负责拦截几何、UV、法线、骨骼变换和贴图采样错误；GL 状态、光影、VBO 上传、动画控制器仍必须在游戏内 A/B。
+### EOS 复杂模型独立回归
+
+对 EOS 包内 **24 个可读模型、21,851 个 cube** 逐个运行 **TaCZ 1.2.0 编译字节码 oracle**：
+
+- 全部 cube 面与 `BedrockCubeBox`/`BedrockCubePerFace`/`BedrockPart` 逐顶点一致；
+- 最大位置误差 `2.1e-6` block，最大 UV 误差 `2.5e-8`，最大法线误差 `8.1e-6`，`bad=0`；
+- 其中 `chasing_light`（1704 cubes/44 mesh）、`eos_helenas_nail`（3053 cubes/47 mesh，含负尺寸）、`wa2000`（496 cubes/8 mesh）转换后再对 TML bake 做 **signed normal** 对比：signed-normal bad faces 均为 **0**。
+
+> 这些是离线 CPU/字节码证据，不是 Minecraft 渲染证明。视觉 A/B 是离线软件渲染，不等于 Minecraft 实机。它负责拦截几何、UV、法线、骨骼变换和贴图采样错误；GL 状态、光影、VBO 上传、动画控制器仍必须在游戏内 A/B。
 
 ## 游戏内测试（必须做）
 
@@ -187,8 +204,10 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 ## 已知限制
 
 - **未在真实 Minecraft 中运行**：本工作区没有可启动的 Minecraft 客户端；离线验证只覆盖格式/结构/CPU bake/软件渲染。
-- **负 cube 尺寸**：`minigun`、`spas_12` 被 `BLOCKED`；不会静默产出错误几何。后续可单独支持。
-- **LOD / 配件**：默认只转枪主体 display；`lod` 模型和配件 display 保持原样。需要时用 `--gun` 指向对应 display 并扩展。
+- **负 cube 尺寸**：v0.2.0 已按 TaCZ `BedrockCubeBox` 行为支持，并对每个面自适应选择绕序，使 TML VBO 的法线朝外。EOS 的 14 个负尺寸 cube 已通过独立 TaCZ 字节码 oracle。
+- **LOD / 配件**：默认只转枪主体 display；`lod` 模型和配件 display 保持原样。4 个未被 index 引用的 EOS display 会按 TaCZ 行为忽略并在报告里提示。
+- **功能骨骼子树**：`safe` 默认保留 `magazine`、`additional_magazine`、`ocular`、`division`、`muzzle_flash` 等整个功能子树为 cube；`--convert-special` / `--strategy all` 才 mesh 化。
+- **0 mesh**：转换结果为 0 个 `poly_mesh` 时直接 `BLOCKED`，不会写 `model_type:"mesh"` 骗过验证。
 - **已有 `poly_mesh`**：会合并并做结构检查；几何等价对比会标记为“仅结构检查”，因为缺少独立的 TaCZ cube 参考。
 - **逐面 UV 的 TaCZ 怪癖**：TaCZ 1.1.6/1.2.0 的 `FaceUVsItem.getFace` 对 `east/west`、`up/down` 实际互换读取。转换器**刻意复现**该行为，否则游戏内贴图会错位。这一点已用 TaCZ 字节码探针验证。
 - **VBO / Consumer 法线不一致**：TML 0.1.8 的 VBO 使用 `bakedN`，Consumer 路径又对法线取负；两条路径本身符号相反。默认反向绕序让 **VBO 法线朝外**；如果某些光影/GUI 路径依赖 Consumer 法线，可用 `--no-reverse-winding` 翻转，但 VBO 法线会朝内。
@@ -200,8 +219,14 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 
 ```
 tacz/
-  ToMesh.py                 # 入口（放 tacz 目录即可运行）
+  ToMesh.py                 # 命令行入口
+  ToMeshDesktop.py          # 桌面入口（PyInstaller 使用）
+  tomesh/gui.py             # 原生 Tk 界面
+  tomesh/service.py         # GUI/CLI 共享的服务层
+  tomesh/anim.py            # 动画 keyframe/pre-post 采样
   tomesh/                   # 转换器、审计、验证、视觉渲染
+  packaging/                # PyInstaller 构建、冒烟 fixture、Windows smoke
+  .github/workflows/desktop.yml
   tests/
     make_probe_pack.py      # 生成最小合法测试枪包
     test_tomesh.py          # 单元测试
@@ -217,7 +242,7 @@ tacz/
     tacz-mesh-loader-forge-1.20.1-0.1.8.jar
     TML-0.1.8-contract-audit.md
   build/                    # 中间产物、报告、视觉图
-  dist/                     # 最终交付：ToMesh.pyz、4 个测试包、报告
+  dist/                     # 本地交付：ToMesh.pyz、测试包、报告；桌面 exe 在 CI artifact
   CONVERSION-REPORT.md      # 本次转换/验证/决策汇总
 ```
 

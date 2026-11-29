@@ -7,15 +7,16 @@ import shutil
 import sys
 from pathlib import Path
 
-from .audit import audit_gun, render_markdown
+from .audit import audit_gun, blocked_audit, render_markdown
+from .anim import key_times, sample_animation
 from .geometry import ConversionError, f32
 from .jsonio import dumps, write_json, digest
 from .model import (MaterializedPack, convert_geometry, load_pack,
                     parse_geometry, write_pack)
 from .verify import verify_conversion, verify_zip
 
-VERSION = '0.1.0'
-TARGET = 'TML 0.1.8 (a3faaaf) and 0.2.1-hotfix (507adf5)'
+VERSION = '0.2.0'
+TARGET = 'TML 0.1.8 (a3faaaf, TaCZ 1.1.x) / TML 0.2.1-hotfix (507adf5, TaCZ 1.2.0)'
 
 
 def _select(pack, args):
@@ -27,9 +28,16 @@ def _select(pack, args):
 def _audit(pack, refs, args):
     audits = []
     for ref in refs:
-        audits.append(audit_gun(pack, ref, strategy=args.strategy,
-                                only_bones=args.bone,
-                                convert_special=args.convert_special))
+        try:
+            audits.append(audit_gun(pack, ref, strategy=args.strategy,
+                                    only_bones=args.bone,
+                                    convert_special=args.convert_special))
+        except ConversionError as exc:
+            # One broken gun (often an external namespace) must not abort the
+            # whole pack. Keep a complete BLOCKED record so the report and the
+            # GUI can continue with the other guns.
+            audits.append(blocked_audit(ref, exc, strategy=args.strategy,
+                                        convert_special=args.convert_special))
     return audits
 
 
@@ -75,6 +83,8 @@ def _convert_one(pack, ref, args):
         info, strategy=args.strategy, only_bones=args.bone,
         skip_bones=args.skip_bone, convert_special=args.convert_special,
         reverse_winding=not args.no_reverse_winding)
+    if stats['converted'] == 0:
+        raise ConversionError(f'{ref.display_id}: 转换后 0 个 mesh；拒绝写入 model_type=mesh')
     ns, path = ref.model_id.split(':', 1)
     new_model = f'{ns}:{path}_mesh'
     new_rel = Path('assets') / ns / 'geo_models' / (path + '_mesh.json')
@@ -111,9 +121,19 @@ def cmd_convert(args):
         print(md)
         print(f'[ToMesh] 报告已写入 {md_path}')
         blocked = [a for a in audits if a['verdict'] == 'BLOCKED']
-        if blocked:
-            print('[ToMesh] 判定为 BLOCKED，未写入转换产物。', file=sys.stderr)
+        if blocked and args.gun:
+            print('[ToMesh] 指定的枪械 BLOCKED，未写入转换产物：'
+                  + ', '.join(a['display_id'] for a in blocked), file=sys.stderr)
             return 2
+        if blocked:
+            print('[ToMesh] 跳过 BLOCKED 枪械：'
+                  + ', '.join(a['display_id'] for a in blocked), file=sys.stderr)
+            pairs = [(r, a) for r, a in zip(refs, audits) if a['verdict'] != 'BLOCKED']
+            if not pairs:
+                print('[ToMesh] 没有可转换枪械。', file=sys.stderr)
+                return 2
+            refs = [r for r, _ in pairs]
+            audits = [a for _, a in pairs]
         if args.dry_run:
             print('[ToMesh] --dry-run：只生成报告，未写入转换产物。')
             return 0
@@ -133,6 +153,7 @@ def cmd_convert(args):
     # source pack, so the staging directory above can be safely gone.
     result = {'tool': VERSION, 'target': TARGET, 'zip': str(out_zip),
               'sha256': digest(out_zip.read_bytes()), 'checks': [], 'visual': [],
+              'warnings': [],
               'converted': {k: {kk: vv for kk, vv in v.items()
                                 if kk in ('display_rel','new_geo_rel','old_model','new_model','stats')}
                             for k, v in converted.items()}}
@@ -168,14 +189,7 @@ def cmd_convert(args):
         if result['visual']:
             for v in result['visual']:
                 if 'error' in v:
-                    ok = False
-                    continue
-                if v.get('mae_stable', v.get('mae', 0)) > 0.002:
-                    v['failed'] = 'stable MAE > 0.002'; ok = False
-                if v.get('interior_mismatch_stable', v.get('interior_mismatch', 0)) > 0.005:
-                    v['failed'] = 'interior mismatch > 0.5%'; ok = False
-            result['checks'].append({'name': 'visual A/B thresholds', 'ok': ok,
-                                     'detail': 'stable MAE <= 0.002 and interior mismatch <= 0.5%'})
+                    result['warnings'] = result.get('warnings', []) + [f'visual: {v["error"]}']
         verify_md = Path(args.verify_dir or (out_zip.parent / 'reports')) / f'{out_zip.stem}-verify.md'
         _write_verify(verify_md, result)
         write_json(verify_md.with_suffix('.json'), result)
@@ -186,7 +200,12 @@ def cmd_convert(args):
 
 
 def _poses(ref, pack):
-    """Rest + exact keyframes from the display's animation file."""
+    """Rest plus a small, honest sample of exact keyframes from the pack.
+
+    The old sampler silently dropped `pre`/`post` keyframes and only looked at
+    four animation names. This one uses tomesh.anim (linear/Catmull-Rom and
+    pre/post included) and covers the main EOS animation families.
+    """
     poses = [('rest', None)]
     if not ref.animation_id:
         return poses
@@ -194,85 +213,20 @@ def _poses(ref, pack):
         doc = pack.load_animation(ref.animation_id)
     except ConversionError:
         return poses
-    if not isinstance(doc, dict):
-        return poses
-    anims = doc.get('animations', {})
+    anims = doc.get('animations', {}) if isinstance(doc, dict) else {}
     if not isinstance(anims, dict):
         return poses
-    for name in ('draw', 'idle', 'static_idle', 'shoot'):
-        anim = anims.get(name)
-        if not isinstance(anim, dict) or not isinstance(anim.get('bones'), dict):
-            continue
-        times = _key_times(anim)
+    priority = ('draw', 'idle', 'static_idle', 'shoot', 'reload_tactical',
+                'static_bolt_caught', 'inspect', 'put_away')
+    names = [n for n in priority if isinstance(anims.get(n), dict)]
+    names += [n for n in anims if n not in names and isinstance(anims[n], dict)]
+    for name in names:
+        times = key_times(anims[name])
         for t in times[:2]:
-            poses.append((f'{name}@{t:g}', _sample_anim(anim, t)))
-        if len(poses) > 4:
+            poses.append((f'{name}@{t:g}', sample_animation(anims[name], t)))
+        if len(poses) >= 5:
             break
     return poses
-
-
-def _key_times(anim):
-    times = set()
-    for channels in anim.get('bones', {}).values():
-        if not isinstance(channels, dict):
-            continue
-        for key in ('rotation','position','scale'):
-            value = channels.get(key)
-            if isinstance(value, dict):
-                for k in value:
-                    try:
-                        times.add(float(k))
-                    except (TypeError, ValueError):
-                        pass
-    return sorted(times)
-
-
-def _channel_value(value, t):
-    if isinstance(value, (int,float)):
-        return value
-    if isinstance(value, list):
-        return value
-    if isinstance(value, dict):
-        keys = []
-        for k,v in value.items():
-            try:
-                keys.append((float(k), v))
-            except (TypeError, ValueError):
-                pass
-        if not keys:
-            return None
-        keys.sort()
-        if len(keys) == 1:
-            return keys[0][1]
-        if t <= keys[0][0]:
-            return keys[0][1]
-        if t >= keys[-1][0]:
-            return keys[-1][1]
-        for (t0,v0),(t1,v1) in zip(keys,keys[1:]):
-            if t0 <= t <= t1:
-                a = (t-t0)/(t1-t0) if t1>t0 else 0
-                if isinstance(v0,list) and isinstance(v1,list) and len(v0)==len(v1):
-                    return [x+(y-x)*a for x,y in zip(v0,v1)]
-                return v0 if a < 0.5 else v1
-    return None
-
-
-def _sample_anim(anim, t):
-    out = {}
-    for bone, channels in anim.get('bones', {}).items():
-        if not isinstance(channels, dict):
-            continue
-        item = {}
-        for key in ('rotation','position','scale'):
-            if key in channels:
-                v = _channel_value(channels[key], t)
-                if isinstance(v, list) and len(v) in (3,4):
-                    item[key] = v
-                elif isinstance(v, (int,float)):
-                    item[key] = [v,v,v]
-        if item:
-            out[bone] = item
-    return out
 
 
 def _write_verify(path, result):
@@ -299,16 +253,17 @@ def _write_verify(path, result):
     if result['visual']:
         lines.append('## 视觉 A/B')
         lines.append('')
-        lines.append('| 姿势 | 视角 | 原始 MAE | 稳定 MAE | 内部差异 | 轮廓 IoU | 图 |')
+        lines.append('| 姿势 | 视角 | MAE | 差异像素 | 内部差异 | 轮廓 IoU | 图 |')
         lines.append('|---|---|---:|---:|---:|---:|---|')
         for v in result['visual']:
             if 'error' in v:
                 lines.append(f"| - | - | - | - | - | - | {v['error']} |")
             else:
-                lines.append(f"| {v['pose']} | {v['view']} | {v['mae']:.5f} | {v.get('mae_stable', 0):.5f} | "
-                             f"{v.get('interior_mismatch_stable', 0)*100:.3f}% | {v['silhouette_iou']:.5f} | `{v['image']}` |")
+                lines.append(f"| {v['pose']} | {v['view']} | {v['mae']:.5f} | {v['mismatch_fraction']*100:.3f}% | "
+                             f"{v.get('interior_mismatch', 0)*100:.3f}% | {v['silhouette_iou']:.5f} | `{v['image']}` |")
         lines.append('')
-        lines.append('视觉图为 原版 | 转换后 | 放大差异 三联图。离线渲染不等于 Minecraft 实机渲染；实机仍需 A/B。')
+        lines.append('视觉图为 原版 | 转换后 | 放大差异 三联图，仅为人工检查的**辅助**；不是正确性证明。')
+        lines.append('离线渲染不是 Minecraft；共面深度平局、手部功能渲染、动画控制器仍需实机 A/B。')
         lines.append('')
     lines.append('## 局限')
     lines.append('')

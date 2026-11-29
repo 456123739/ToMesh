@@ -1,0 +1,4 @@
+# Local native builds and GUI evidence are artifacts, not source.
+.validation/
+.venv/
+__pycache__/

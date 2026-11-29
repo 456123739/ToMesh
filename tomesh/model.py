@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from .jsonio import ConversionError, loads, write_json, dumps, number, vector
 from .geometry import (MeshBuilder, bake_mesh, protected_bones, validate_mesh,
-                       SPECIAL_TOKENS)
+                       SPECIAL_TOKENS, SPECIAL_SUBTREE_ROOTS)
 
 
 def _as_list(value, where):
@@ -20,10 +20,19 @@ def _as_list(value, where):
     return value
 
 
-def _name(value, where):
-    if not isinstance(value, str) or not value or ':' in value or '/' in value:
-        raise ConversionError(f'{where} must be a nonempty simple name')
-    return value
+_NS_RE = __import__('re').compile(r'^[a-z0-9_.-]+$')
+_PATH_RE = __import__('re').compile(r'^[a-z0-9_./-]+$')
+
+
+def _validate_rid(rid):
+    if not isinstance(rid, str) or ':' not in rid:
+        raise ConversionError(f'invalid resource id {rid!r}')
+    ns, path = rid.split(':', 1)
+    if not _NS_RE.fullmatch(ns) or not _PATH_RE.fullmatch(path):
+        raise ConversionError(f'invalid resource id characters: {rid!r}')
+    if path.startswith('/') or '\\' in path or '..' in PurePosixPath(path).parts:
+        raise ConversionError(f'unsafe resource id path: {rid!r}')
+    return ns, path
 
 
 def parse_geometry(doc, where='geo'):
@@ -207,19 +216,24 @@ class Pack:
     warnings: list[str] = field(default_factory=list)
 
     def path_for(self, rid: str, prefix: str, suffix: str = '') -> Path:
-        if not isinstance(rid, str) or ':' not in rid:
-            raise ConversionError(f'invalid resource id {rid!r}')
-        ns, path = rid.split(':', 1)
-        return self.root / 'assets' / ns / prefix / (path + suffix)
+        ns, path = _validate_rid(rid)
+        target = (self.root / 'assets' / ns / prefix / (path + suffix)).resolve()
+        if not target.is_relative_to(self.root.resolve()):
+            raise ConversionError(f'resource escapes pack root: {rid!r}')
+        return target
 
     def geo_path(self, model_id: str) -> Path:
         return self.path_for(model_id, 'geo_models', '.json')
 
     def texture_path(self, texture_id: str) -> Path:
         p = self.path_for(texture_id, 'textures')
-        return p.with_suffix('.png') if not p.suffix else p
+        return p if p.name.lower().endswith(('.png', '.jpg', '.jpeg', '.tga')) else p.with_name(p.name + '.png')
 
     def animation_path(self, animation_id: str) -> Path:
+        if animation_id.lower().endswith('.animation.json'):
+            return self.path_for(animation_id, 'animations')
+        if animation_id.lower().endswith('.json'):
+            return self.path_for(animation_id, 'animations')
         return self.path_for(animation_id, 'animations', '.animation.json')
 
     def read_json(self, path: Path, where=None):
@@ -295,7 +309,13 @@ def load_pack(root: Path) -> Pack:
             if not isinstance(display_id, str):
                 pack.warnings.append(f'{index.relative_to(root)}: no display id'); continue
             dns, dpath = display_id.split(':', 1) if ':' in display_id else (ns, display_id)
-            display_path = root / 'assets' / dns / 'display' / folder / (dpath + '.json')
+            if not _NS_RE.fullmatch(dns) or not _PATH_RE.fullmatch(dpath) or '..' in PurePosixPath(dpath).parts:
+                pack.warnings.append(f'{index.relative_to(root)}: unsafe display id {display_id!r}')
+                continue
+            display_path = (root / 'assets' / dns / 'display' / folder / (dpath + '.json')).resolve()
+            if not display_path.is_relative_to(root.resolve()):
+                pack.warnings.append(f'{index.relative_to(root)}: display escapes pack: {display_id!r}')
+                continue
             if not display_path.exists():
                 pack.warnings.append(f'{index.relative_to(root)}: display missing {display_path.relative_to(root)}')
                 continue
@@ -319,6 +339,13 @@ def load_pack(root: Path) -> Pack:
         if key not in seen:
             seen.add(key); unique.append(d)
     pack.displays = unique
+    indexed = {(d.kind, d.display_id) for d in unique}
+    for display_path in sorted((root / 'assets').glob('*/display/guns/*.json')):
+        rel = display_path.relative_to(root)
+        ns = rel.parts[1]
+        did = f'{ns}:{display_path.stem}'
+        if ('gun', did) not in indexed:
+            pack.warnings.append(f'display 未被任何 data/*/index/guns 引用，按 TaCZ 行为忽略：{rel.as_posix()}')
     return pack
 
 
@@ -335,7 +362,14 @@ class MaterializedPack:
         self.temp = Path(tempfile.mkdtemp(prefix='tomesh-pack-'))
         try:
             with zipfile.ZipFile(self.source) as zf:
+                total = sum(i.file_size for i in zf.infolist())
+                if total > 4 * 1024**3:
+                    raise ConversionError('zip uncompressed size exceeds 4 GiB')
                 for info in zf.infolist():
+                    if info.file_size > 512 * 1024**2:
+                        raise ConversionError(f'zip member too large: {info.filename}')
+                    if info.compress_size and info.file_size > 10 * 1024**2 and info.file_size / info.compress_size > 200:
+                        raise ConversionError(f'suspicious zip compression ratio: {info.filename}')
                     name = PurePosixPath(info.filename)
                     if name.is_absolute() or '..' in name.parts:
                         raise ConversionError(f'unsafe zip member: {info.filename}')
@@ -364,6 +398,10 @@ def convert_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
     if not (convert_special or strategy == 'all'):
         protected |= {b['name'] for b in bones
                       if any(t in b['name'].lower() for t in SPECIAL_TOKENS)}
+        for root in SPECIAL_SUBTREE_ROOTS:
+            if root in info['by_name']:
+                protected.add(root)
+                protected.update(descendants(bones, root))
     only = set(only_bones) if only_bones else None
     if strategy == 'minimal' and only is None:
         candidates = [b for b in bones
@@ -440,9 +478,18 @@ def write_pack(src_root: Path, out_zip: Path, modified: dict[Path, object],
                *, remove=()):
     """Copy src_root to out_zip, replacing modified files (relative paths)."""
     out_zip = out_zip.resolve()
+    src_root = src_root.resolve()
+    if out_zip.is_relative_to(src_root):
+        raise ConversionError('out_zip must not be inside the source pack')
     out_zip.parent.mkdir(parents=True, exist_ok=True)
-    removed = {Path(p).as_posix() for p in remove}
-    modified = {Path(k).as_posix(): v for k, v in modified.items()}
+    def safe_rel(value):
+        rel = Path(value).as_posix()
+        p = PurePosixPath(rel)
+        if p.is_absolute() or '..' in p.parts:
+            raise ConversionError(f'unsafe output path: {rel!r}')
+        return rel
+    removed = {safe_rel(p) for p in remove}
+    modified = {safe_rel(k): v for k, v in modified.items()}
     with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(src_root.rglob('*')):
             if not path.is_file():

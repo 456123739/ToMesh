@@ -18,7 +18,7 @@ except Exception as exc:  # pragma: no cover - optional dependency
 else:
     _IMPORT_ERROR = None
 
-from .geometry import bake_mesh, cube_faces, f32
+from .geometry import bake_mesh, cube_faces, f32, protected_bones
 
 
 def _mat():
@@ -71,14 +71,14 @@ def bone_local(bone, parent, channels):
     else:
         tx,ty,tz = pivot[0]/16.0, (24.0-pivot[1])/16.0, pivot[2]/16.0
     rot = [float(x) for x in bone.get('rotation',[0,0,0])]
-    m = T(tx,ty,tz) @ Rz(rot[2]) @ Ry(rot[1]) @ Rx(rot[0])
+    # TaCZ BedrockPart translates by offsetX/Y/Z BEFORE rotating. The old
+    # renderer composed animation translation after rotation, so the gun and
+    # the mesh were both previewed in the wrong place.
+    ap = channels.get('position')
+    ox, oy, oz = (float(ap[0])/16.0, -float(ap[1])/16.0, float(ap[2])/16.0) if ap else (0.0, 0.0, 0.0)
+    m = T(tx + ox, ty + oy, tz + oz) @ Rz(rot[2]) @ Ry(rot[1]) @ Rx(rot[0])
     if channels.get('rotation') is not None:
         m = m @ quat_euler(channels['rotation'])
-    if channels.get('position') is not None:
-        p = [float(x) for x in channels['position']]
-        # TaCZ ModelTranslateListener negates Y. The /16 is for visualization
-        # only; both sides receive the same value.
-        m = m @ T(p[0]/16.0, -p[1]/16.0, p[2]/16.0)
     if channels.get('scale') is not None:
         s = [float(x) for x in channels['scale']]
         m = m @ S(s[0],s[1],s[2])
@@ -104,12 +104,20 @@ def _triangulate_quad(pts):
     return [(0,1,2), (0,2,3)]
 
 
-def collect_geometry(info, worlds, side):
-    """side='original' uses cubes; 'converted' prefers poly_mesh."""
+def collect_geometry(info, worlds, side, ignore_bones=None):
+    """side='original' uses cubes; 'converted' prefers poly_mesh.
+
+    ignore_bones defaults to TaCZ hand markers: those are drawn by TaCZ's
+    functional player-arm renderer, not with the gun texture. Including them
+    made the preview look like a gun-textured block stuck to the weapon.
+    """
     tw, th = info['texture_width'], info['texture_height']
+    ignore_bones = set(ignore_bones) if ignore_bones is not None else protected_bones(info['bones'])
     tris = []
     seq = 0
     for bone in info['bones']:
+        if bone['name'] in ignore_bones:
+            continue
         world = worlds[bone['name']]
         normal_mat = np.linalg.inv(world[:3,:3]).T if abs(np.linalg.det(world[:3,:3])) > 1e-12 else np.eye(3)
         use_mesh = side == 'converted' and bone.get('poly_mesh') is not None
@@ -178,7 +186,10 @@ def render(tris, texture, size=480, yaw=25, pitch=-12, bg=(0.10,0.11,0.13), fram
     if frame is None:
         frame = frame_for(tris,yaw,pitch,W,H)
     cx,cy,scale = frame
-    light = np.array([0.35,-0.55,0.75]); light /= np.linalg.norm(light)
+    # Headlight in camera space: keeps the preview readable from every view
+    # while still making an inverted normal visibly dark.
+    light = cam[:3,:3] @ np.array([0.35, 0.45, 1.0])
+    light /= np.linalg.norm(light)
     tex_h,tex_w = texture.shape[:2]
     for tri in tris:
         p = [cam @ np.array([q[0],q[1],q[2],1.0]) for q in tri[:3]]
@@ -187,7 +198,10 @@ def render(tris, texture, size=480, yaw=25, pitch=-12, bg=(0.10,0.11,0.13), fram
         n = tri[6]
         if np.linalg.norm(n) > 1e-12:
             n = n/np.linalg.norm(n)
-        shade = 0.38 + 0.62*abs(float(np.dot(n, light)))
+        # Signed lighting: an inverted normal becomes visibly dark instead of
+        # being hidden by abs(). No depth-bias trick is applied to the report.
+        d = float(np.dot(n, light))
+        shade = 0.45 + 0.55*max(0.0, d)
         xs = P[:,0]; ys = P[:,1]
         minpx,maxpx = int(max(0,math.floor(xs.min()))), int(min(W-1,math.ceil(xs.max())))
         minpy,maxpy = int(max(0,math.floor(ys.min()))), int(min(H-1,math.ceil(ys.max())))
@@ -251,15 +265,16 @@ def diff_metrics(a, b):
     tinter = np.logical_and(ta,tb).sum(); tunion = np.logical_or(ta,tb).sum()
     iou_t = float(tinter/tunion) if tunion else 1.0
     inner = sa & sb
-    for _ in range(2):
-        inner = inner & _dilate(inner)
+    # Erode (the old code dilated, which made the "interior" metric looser).
+    inner = ~_dilate(~inner)
+    inner = ~_dilate(~inner)
     inner_mismatch = float((d.max(axis=2)[inner] > 8/255).mean()) if inner.any() else 0.0
     return {'mae':mae,'mismatch_fraction':mismatch,'silhouette_iou':iou,
             'silhouette_iou_tolerant':iou_t,'interior_mismatch':inner_mismatch}
 
 
 def render_ab(original_info, converted_info, texture_path, out_dir, *,
-              poses=None, views=None, size=480):
+              poses=None, views=None, size=480, ignore_bones=None):
     if np is None:
         raise RuntimeError(f'visual verification needs numpy and Pillow: {_IMPORT_ERROR}')
     out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
@@ -270,19 +285,17 @@ def render_ab(original_info, converted_info, texture_path, out_dir, *,
     for pose_name, anim in poses:
         ow = world_matrices(original_info, anim)
         cw = world_matrices(converted_info, anim)
-        ot = collect_geometry(original_info, ow, 'original')
-        ct = collect_geometry(converted_info, cw, 'converted')
+        ot = collect_geometry(original_info, ow, 'original', ignore_bones)
+        ct = collect_geometry(converted_info, cw, 'converted', ignore_bones)
         for view_name,yaw,pitch in views:
             frame = frame_for(ot+ct, yaw, pitch, size*2, size*2)
             oimg,_ = render(ot,tex,size=size,yaw=yaw,pitch=pitch,frame=frame)
             cimg,_ = render(ct,tex,size=size,yaw=yaw,pitch=pitch,frame=frame)
-            ostable,_ = render(ot,tex,size=size,yaw=yaw,pitch=pitch,frame=frame,stabilize=True)
-            cstable,_ = render(ct,tex,size=size,yaw=yaw,pitch=pitch,frame=frame,stabilize=True)
             met = diff_metrics(oimg,cimg)
-            stable = diff_metrics(ostable,cstable)
-            met['mae_stable'] = stable['mae']
-            met['mismatch_stable'] = stable['mismatch_fraction']
-            met['interior_mismatch_stable'] = stable['interior_mismatch']
+            # Visual comparison is advisory. It must not be reported as a
+            # correctness proof: the renderer is not Minecraft, and a shared
+            # simulation error would look identical on both sides.
+            met['advisory'] = True
             # Composite: original | converted | amplified diff
             diff = np.clip(np.abs(oimg-cimg)*6,0,1)
             strip = np.concatenate([oimg,np.ones((size,4,3))*0.2,cimg,
