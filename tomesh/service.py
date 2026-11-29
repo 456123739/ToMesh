@@ -93,12 +93,17 @@ def _file_digest(path: Path) -> str:
     return h.hexdigest()
 
 def _source_signature(path: Path):
-    """Cheap mutation guard for reusing a GUI audit without hashing a ZIP."""
+    """Content signature for safe GUI audit-cache reuse.
+
+    ZIPs are immutable source files from the converter's perspective, so a
+    full SHA-256 is cheap compared with parsing/conversion and prevents the
+    same-size/same-mtime replacement edge case. Directory packs deliberately
+    disable reuse because their members can change independently.
+    """
     path = Path(path).resolve()
     if not path.is_file():
         return None
-    stat = path.stat()
-    return f'file:{stat.st_size}:{stat.st_mtime_ns}'
+    return f'sha256:{_file_digest(path)}'
 
 
 def _ref_payload(ref):

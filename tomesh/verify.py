@@ -32,7 +32,10 @@ def verify_zip(zip_path: Path, report: dict):
         with zipfile.ZipFile(zip_path) as zf:
             bad = zf.testzip()
             check('zip CRC', bad is None, bad or '')
-            names = set(zf.namelist())
+            name_list = zf.namelist()
+            names = set(name_list)
+            duplicates = sorted(name for name, count in Counter(name_list).items() if count > 1)
+            check('zip entry names unique', not duplicates, ','.join(duplicates[:8]))
             check('gunpack.meta.json at root', 'gunpack.meta.json' in names)
             check('assets/ present', any(n.startswith('assets/') for n in names))
     except zipfile.BadZipFile as exc:
