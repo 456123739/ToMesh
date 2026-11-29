@@ -37,7 +37,7 @@ class DesktopContractTests(unittest.TestCase):
 
     def test_outputs_are_reserved_unique_children_without_touching_source(self):
         with tempfile.TemporaryDirectory() as temp:
-            base = Path(temp)
+            base = Path(temp).resolve()
             source = base / 'A pack.zip'
             source.write_bytes(b'source')
             first = gui.make_output_directory(base, source)
