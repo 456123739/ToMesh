@@ -1,0 +1,64 @@
+name: Release native ToMesh
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, for example v0.2.0
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install --disable-pip-version-check numpy pillow pyinstaller
+      - name: Test source and desktop contracts
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python verification/check_negative_cube.py
+      - name: Build Windows executable
+        run: python packaging/build_desktop.py
+      - name: Smoke Windows executable
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ToMesh release smoke'
+          python packaging/make_smoke_pack.py "$root"
+          Copy-Item dist/desktop/ToMesh.exe (Join-Path $root 'ToMesh.exe')
+          ./packaging/run_windows_smoke.ps1 -Executable (Join-Path $root 'ToMesh.exe') -Root $root
+      - name: Upload Windows executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Windows-x64
+          path: dist/desktop/ToMesh.exe
+          if-no-files-found: error
+      - name: Upload Windows smoke artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToMesh-Windows-GUI-smoke
+          path: |
+            ${{ runner.temp }}/ToMesh release smoke/smoke-output/
+            ${{ runner.temp }}/ToMesh release smoke/ToMesh-output/
+          if-no-files-found: warn
+      - name: Attach Windows executable to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          gh release upload $tag dist/desktop/ToMesh.exe --repo '${{ github.repository }}' --clobber

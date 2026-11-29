@@ -42,7 +42,7 @@ class DesktopContractTests(unittest.TestCase):
             source.write_bytes(b'source')
             first = gui.make_output_directory(base, source)
             second = gui.make_output_directory(base, source)
-            self.assertEqual(first.parent, base / 'ToMesh-output')
+            self.assertTrue(first.parent.samefile(base / 'ToMesh-output'))
             self.assertNotEqual(first, second)
             self.assertTrue(first.is_dir())
             self.assertTrue(first.name.startswith('A pack-'))
