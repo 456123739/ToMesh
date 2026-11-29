@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 import zipfile
+from collections import OrderedDict
 from collections import Counter
 from pathlib import Path
 
@@ -62,12 +63,13 @@ def _group_baked(mesh, pivot, tw, th):
     return groups
 
 
-def _compare_group_lists(ref, out, label):
+def _compare_group_lists(ref, out, label, *, normal_sign=1):
     if len(ref) != len(out):
         return {'ok': False, 'error': f'{label}: face count {len(out)} != reference {len(ref)}',
                 'ref_faces': len(ref), 'out_faces': len(out)}
     max_pos = max_uv = 0.0
     min_dot = 1.0
+    min_oriented_dot = 1.0
     for r, o in zip(ref, out):
         if len(r) != len(o):
             return {'ok': False, 'error': f'{label}: corner count mismatch'}
@@ -81,12 +83,14 @@ def _compare_group_lists(ref, out, label):
             max_uv = max(max_uv, abs(rv['uv'][0]-o[j]['uv'][0]), abs(rv['uv'][1]-o[j]['uv'][1]))
         dot = sum(r[0]['normal'][k]*o[0]['normal'][k] for k in range(3))
         min_dot = min(min_dot, dot)
-    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and min_dot > 0.999,
+        min_oriented_dot = min(min_oriented_dot, normal_sign * dot)
+    return {'ok': max_pos < 2e-6 and max_uv < 2e-6 and min_oriented_dot > 0.999,
             'max_position_error_blocks': max_pos, 'max_uv_error': max_uv,
-            'min_normal_signed_dot': min_dot, 'ref_faces': len(ref), 'out_faces': len(out)}
+            'min_normal_signed_dot': min_dot, 'min_normal_oriented_dot': min_oriented_dot,
+            'ref_faces': len(ref), 'out_faces': len(out)}
 
 
-def compare_bone(info, bone, converted_mesh, original_mesh=None):
+def compare_bone(info, bone, converted_mesh, original_mesh=None, *, normal_sign=1):
     """Compare output TML bake with TaCZ cube bake for one bone.
 
     For mixed bones, the original poly_mesh is compared first, then cube faces.
@@ -98,11 +102,13 @@ def compare_bone(info, bone, converted_mesh, original_mesh=None):
     out_groups = _group_baked(converted_mesh, pivot, tw, th)
     cursor = 0
     result = {'ok': True, 'max_position_error_blocks': 0.0, 'max_uv_error': 0.0,
-              'min_normal_signed_dot': 1.0, 'ref_faces': 0, 'out_faces': len(out_groups),
+              'min_normal_signed_dot': 1.0, 'min_normal_oriented_dot': 1.0,
+              'normal_sign': normal_sign, 'ref_faces': 0, 'out_faces': len(out_groups),
               'checked_existing_mesh': False}
     if original_mesh is not None:
         orig_groups = _group_baked(original_mesh, pivot, tw, th)
-        part = _compare_group_lists(orig_groups, out_groups[:len(orig_groups)], 'existing mesh')
+        part = _compare_group_lists(orig_groups, out_groups[:len(orig_groups)],
+                                    'existing mesh', normal_sign=1)
         result['checked_existing_mesh'] = True
         result['ref_faces'] += len(orig_groups)
         if not part['ok']:
@@ -112,13 +118,15 @@ def compare_bone(info, bone, converted_mesh, original_mesh=None):
         result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
         result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
                                               part['min_normal_signed_dot'])
+        result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
+                                                part.get('min_normal_oriented_dot', 1.0))
         cursor = len(orig_groups)
     ref = []
     for cube in bone.get('cubes', []) or []:
         for face in cube_faces(cube, bone, tw, th):
             ref.append([{'pos': [f32(x / 16.0) for x in p], 'uv': [f32(u), f32(v)],
                          'normal': unit(face['normal'])} for p, (u, v) in zip(face['local'], face['uvs'])])
-    part = _compare_group_lists(ref, out_groups[cursor:], 'cube')
+    part = _compare_group_lists(ref, out_groups[cursor:], 'cube', normal_sign=normal_sign)
     result['ref_faces'] += len(ref)
     if not part['ok']:
         return part
@@ -127,35 +135,140 @@ def compare_bone(info, bone, converted_mesh, original_mesh=None):
     result['max_uv_error'] = max(result['max_uv_error'], part['max_uv_error'])
     result['min_normal_signed_dot'] = min(result['min_normal_signed_dot'],
                                           part['min_normal_signed_dot'])
+    result['min_normal_oriented_dot'] = min(result['min_normal_oriented_dot'],
+                                            part.get('min_normal_oriented_dot', 1.0))
     result['ok'] = (result['max_position_error_blocks'] < 2e-6 and
                     result['max_uv_error'] < 2e-6 and
-                    result['min_normal_signed_dot'] > 0.999)
+                    result['min_normal_oriented_dot'] > 0.999)
     return result
 
 
-def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict):
+def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
+    """Fast structural verification before/without rematerializing output ZIP.
+
+    Worker conversion already calls validate_mesh. This pass checks the staged
+    document, bone routing/protection, display routing, and source geometry
+    identity. It intentionally skips full cube bake and untouched-file hashes;
+    ``verify_conversion(..., strict=True)`` remains the opt-in forensic mode.
+    """
+    checks = []
+    def check(name, ok, detail=''):
+        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+    audit_by_display = {a.get('display_id'): a for a in audits}
+    parsed_stages = OrderedDict()
+    for display_id, c in converted.items():
+        stage = Path(c.get('stage_geo', ''))
+        if not stage.is_file() or stage.stat().st_size == 0:
+            check(f'{display_id}: staged geo exists', False, str(stage))
+            continue
+        try:
+            stage_key = str(stage)
+            out_info = parsed_stages.get(stage_key)
+            if out_info is None:
+                out_info = parse_geometry(loads(stage.read_bytes()), str(stage))
+                parsed_stages[stage_key] = out_info
+                parsed_stages.move_to_end(stage_key)
+                while len(parsed_stages) > 8:
+                    parsed_stages.popitem(last=False)
+            else:
+                parsed_stages.move_to_end(stage_key)
+        except Exception as exc:
+            check(f'{display_id}: staged geo schema', False, str(exc))
+            continue
+        source_meta = c.get('source_bones')
+        if source_meta is None:
+            src_info = source_pack.load_geometry_info(c['old_model'])
+            src_bones = {b['name']: b for b in src_info['bones']}
+        else:
+            src_bones = source_meta
+        out_bones = {b['name']: b for b in out_info['bones']}
+        check(f'{display_id}: bone names preserved', set(src_bones) == set(out_bones),
+              f'missing={set(src_bones)-set(out_bones)} extra={set(out_bones)-set(src_bones)}')
+        bad_transform = []
+        for name, source_bone in src_bones.items():
+            target = out_bones.get(name)
+            if not target:
+                continue
+            for key in ('parent', 'pivot', 'rotation', 'mirror'):
+                if source_bone.get(key) != target.get(key):
+                    bad_transform.append(f'{name}.{key}')
+        check(f'{display_id}: bone transforms preserved', not bad_transform, ','.join(bad_transform[:8]))
+        stats = c.get('stats') or {}
+        geometry_checks = c.get('geometry_checks') or []
+        check(f'{display_id}: worker geometry quality',
+              all(item.get('ok') for item in geometry_checks),
+              f'{len(geometry_checks)} converted bones checked before staging')
+        converted_names = set(stats.get('converted_bones') or [])
+        audit = audit_by_display.get(display_id) or {}
+        protected = set(audit.get('protected') or [])
+        special = set(audit.get('special') or [])
+        check(f'{display_id}: stats.converted > 0', stats.get('converted', 0) > 0)
+        check(f'{display_id}: one mesh per converted bone',
+              all(isinstance(out_bones.get(name, {}).get('poly_mesh'), dict) and
+                  not out_bones.get(name, {}).get('cubes') for name in converted_names),
+              ','.join(sorted(converted_names)))
+        for name in converted_names:
+            mesh = out_bones.get(name, {}).get('poly_mesh')
+            if not isinstance(mesh, dict):
+                continue
+            try:
+                validate_mesh(mesh, output=True)
+                schema_ok = True
+                detail = ''
+            except ConversionError as exc:
+                schema_ok = False; detail = str(exc)
+            check(f'{display_id}/{name}: mesh schema', schema_ok, detail)
+            check(f'{display_id}/{name}: normalized UVs', mesh.get('normalized_uvs') is True)
+            uv_bad = [uv for uv in mesh.get('uvs', [])
+                      if not (-1e-7 <= float(uv[0]) <= 1+1e-7 and
+                              -1e-7 <= float(uv[1]) <= 1+1e-7)]
+            check(f'{display_id}/{name}: UV range', not uv_bad, str(uv_bad[:2]))
+        for name in protected | special:
+            if name in converted_names:
+                continue
+            source_bone = src_bones.get(name); target = out_bones.get(name)
+            source_has_cubes = bool(source_bone and (
+                source_bone.get('has_cubes') if 'has_cubes' in source_bone
+                else source_bone.get('cubes')))
+            if source_bone and target and source_has_cubes:
+                check(f'{display_id}/{name}: protected/special bone stayed cubed',
+                      bool(target.get('cubes')) and target.get('poly_mesh') is None)
+        display = c.get('display') or {}
+        check(f'{display_id}: model_type=mesh', display.get('model_type') == 'mesh')
+        check(f'{display_id}: display model points to new geo', display.get('model') == c['new_model'])
+        check(f'{display_id}: texture field unchanged', display.get('texture') == audit.get('texture_id'))
+        check(f'{display_id}: animation field unchanged', display.get('animation') == audit.get('animation_id'))
+    return checks
+
+
+def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict, *, strict=True):
     """converted: {display_id: {'old_model': id, 'new_model': id, 'stats': ...}}"""
     checks = []
     def check(name, ok, detail=''):
         checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
         return checks[-1]
-    # Byte identity of everything not intentionally modified.
+    # Strict mode hashes every untouched source member. Standard mode keeps
+    # routing/schema checks but avoids O(all pack files) hashing.
     modified = set()
     for display_id, c in converted.items():
         modified.add(c['display_rel'])
         modified.add(c['new_geo_rel'])
-    for data in source_pack.root.rglob('*'):
-        if not data.is_file():
-            continue
-        r = data.relative_to(source_pack.root).as_posix()
-        if r in modified:
-            continue
-        out = out_pack.root / r
-        if not out.exists():
-            check(f'unchanged file present: {r}', False); continue
-        if sha256_file(data) != sha256_file(out):
-            check(f'unchanged bytes: {r}', False, 'hash mismatch')
-    check('unmodified files byte-identical', all(c['ok'] for c in checks if c['name'].startswith('unchanged')))
+    if strict:
+        for data in source_pack.root.rglob('*'):
+            if not data.is_file():
+                continue
+            r = data.relative_to(source_pack.root).as_posix()
+            if r in modified:
+                continue
+            out = out_pack.root / r
+            if not out.exists():
+                check(f'unchanged file present: {r}', False); continue
+            if sha256_file(data) != sha256_file(out):
+                check(f'unchanged bytes: {r}', False, 'hash mismatch')
+        check('unmodified files byte-identical', all(c['ok'] for c in checks if c['name'].startswith('unchanged')))
+    else:
+        check('standard verification: untouched-file hash skipped', True,
+              'use --verify-mode strict for full byte identity')
     for a in audits:
         display_id = a['display_id']
         c = converted.get(display_id)
@@ -164,9 +277,8 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
         out_geo_path = out_pack.geo_path(c['new_model'])
         if not out_geo_path.exists():
             check(f'{display_id}: output geo exists', False, str(out_geo_path)); continue
-        out_info = parse_geometry(out_pack.read_json(out_geo_path), str(out_geo_path))
-        src_geo_path = source_pack.geo_path(c['old_model'])
-        src_info = parse_geometry(source_pack.read_json(src_geo_path), str(src_geo_path))
+        out_info = out_pack.load_geometry_info(c['new_model'])
+        src_info = source_pack.load_geometry_info(c['old_model'])
         # Bone identity and pivots/hierarchy must be untouched.
         src_bones = {b['name']: b for b in src_info['bones']}
         out_bones = {b['name']: b for b in out_info['bones']}
@@ -183,7 +295,12 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
             check(f'{display_id}: bone names/pivots/hierarchy preserved', not bad, ','.join(bad))
         # Conversion-specific checks.
         stats = c.get('stats') or {}
-        converted_bones = {r['name'] for r in a['rows'] if r['name'] in stats.get('converted_bones', [])}
+        geometry_checks = c.get('geometry_checks') or []
+        check(f'{display_id}: worker geometry quality',
+              all(item.get('ok') for item in geometry_checks),
+              f'{len(geometry_checks)} converted bones checked before staging')
+        converted_names = set(stats.get('converted_bones') or [])
+        converted_bones = converted_names or {r['name'] for r in a.get('rows', []) if r.get('converted')}
         check(f'{display_id}: at least one mesh object',
               any(b.get('poly_mesh') is not None for b in out_bones.values()))
         check(f'{display_id}: stats.converted > 0', stats.get('converted', 0) > 0)
@@ -194,7 +311,9 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
         check(f'{display_id}: one mesh per expected bone',
               actual_meshes == expected_meshes,
               f'actual={actual_meshes} expected={expected_meshes}')
-        hand_bones = {r['name'] for r in a['rows'] if r['protected']}
+        hand_bones = set(a.get('protected') or [])
+        if not hand_bones:
+            hand_bones = {r['name'] for r in a.get('rows', []) if r.get('protected')}
         for name in converted_bones:
             ob = out_bones.get(name)
             if not ob:
@@ -221,10 +340,16 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                     if sum(x*x for x in n) < 1e-18:
                         deg += 1
                 check(f'{display_id}/{name}: no degenerate faces', deg == 0, f'{deg} degenerate')
-                cmp = compare_bone(src_info, src_bones[name], mesh, src_bones[name].get('poly_mesh'))
-                check(f'{display_id}/{name}: cube geometry round-trip', cmp['ok'],
-                      f"pos={cmp.get('max_position_error_blocks')} uv={cmp.get('max_uv_error')} "
-                      f"dot={cmp.get('min_normal_signed_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
+                if strict:
+                    cmp = compare_bone(src_info, src_bones[name], mesh,
+                                      src_bones[name].get('poly_mesh'),
+                                      normal_sign=c.get('normal_sign', 1))
+                    check(f'{display_id}/{name}: cube geometry round-trip', cmp['ok'],
+                          f"pos={cmp.get('max_position_error_blocks')} uv={cmp.get('max_uv_error')} "
+                          f"dot={cmp.get('min_normal_signed_dot')} ref={cmp.get('ref_faces')} out={cmp.get('out_faces')}")
+                else:
+                    check(f'{display_id}/{name}: geometry round-trip deferred', True,
+                          'strict mode reruns TaCZ-style bake comparison')
         for name in a.get('special', []):
             ob = out_bones.get(name)
             sb = src_bones.get(name)

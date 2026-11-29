@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from collections import OrderedDict
 import shutil
 import tempfile
 import zipfile
@@ -10,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .jsonio import ConversionError, loads, write_json, dumps, number, vector
-from .geometry import (MeshBuilder, bake_mesh, protected_bones, validate_mesh,
+from .geometry import (MeshBuilder, bake_mesh, cube_faces, protected_bones, validate_mesh,
                        SPECIAL_TOKENS, SPECIAL_SUBTREE_ROOTS)
 
 
@@ -33,6 +34,24 @@ def _validate_rid(rid):
     if path.startswith('/') or '\\' in path or '..' in PurePosixPath(path).parts:
         raise ConversionError(f'unsafe resource id path: {rid!r}')
     return ns, path
+
+
+def validate_conversion_ref(ref):
+    """Reject display routes that the converter must never rewrite silently."""
+    if not getattr(ref, 'model_id', None):
+        raise ConversionError(f'{ref.display_id}: no model')
+    model_id = ref.model_id
+    if model_id.lower().endswith('.json'):
+        raise ConversionError(f'{ref.display_id}: model id must be a logical id without .json')
+    if model_id.split(':', 1)[-1].endswith('_mesh'):
+        raise ConversionError(f'{ref.display_id}: model already looks converted ({model_id!r})')
+    display = getattr(ref, 'display', {}) or {}
+    existing_type = display.get('model_type')
+    if existing_type not in (None, '', 'mesh', 'meshy'):
+        raise ConversionError(f'{ref.display_id}: refusing to override model_type={existing_type!r}')
+    animation_id = getattr(ref, 'animation_id', None)
+    if animation_id and animation_id.lower().endswith('.json'):
+        raise ConversionError(f'{ref.display_id}: animation must be a logical id without .json')
 
 
 def parse_geometry(doc, where='geo'):
@@ -214,6 +233,10 @@ class Pack:
     animations: dict[str, dict] = field(default_factory=dict)
     animation_paths: dict[str, Path] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # Bounded cache: duplicate display entries reuse parsed geometry, while a
+    # 1000+ gun pack does not retain every large JSON document in RAM.
+    geometry_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    geometry_cache_limit: int = 64
 
     def path_for(self, rid: str, prefix: str, suffix: str = '') -> Path:
         ns, path = _validate_rid(rid)
@@ -243,6 +266,20 @@ class Pack:
             raise ConversionError(f'cannot read {where or path}: {exc}') from exc
         except ConversionError as exc:
             raise ConversionError(f'{where or path}: {exc}') from exc
+
+    def load_geometry_info(self, model_id: str):
+        """Parse a model once for duplicate gun displays, with bounded RAM."""
+        cached = self.geometry_cache.get(model_id)
+        if cached is not None:
+            self.geometry_cache.move_to_end(model_id)
+            return cached
+        path = self.geo_path(model_id)
+        info = parse_geometry(self.read_json(path), str(path.relative_to(self.root)))
+        self.geometry_cache[model_id] = info
+        self.geometry_cache.move_to_end(model_id)
+        while len(self.geometry_cache) > self.geometry_cache_limit:
+            self.geometry_cache.popitem(last=False)
+        return info
 
     def load_animation(self, animation_id: str):
         if animation_id in self.animations:
@@ -389,11 +426,10 @@ class MaterializedPack:
             shutil.rmtree(self.temp, ignore_errors=True)
 
 
-def convert_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
-                     convert_special=False, reverse_winding=True):
-    """Return (new_doc, stats). Never mutates info['doc']."""
+def _conversion_sets(info, strategy='safe', only_bones=None, skip_bones=None,
+                    convert_special=False):
+    """Resolve protected, selected, and skipped bones without copying geometry."""
     bones = info['bones']
-    tw, th = info['texture_width'], info['texture_height']
     protected = protected_bones(bones)
     if not (convert_special or strategy == 'all'):
         protected |= {b['name'] for b in bones
@@ -408,9 +444,81 @@ def convert_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
                       if (b.get('cubes') or b.get('poly_mesh') is not None)
                       and b['name'] not in protected]
         if candidates:
-            chosen = max(candidates, key=lambda b: len(b.get('cubes') or []))
-            only = {chosen['name']}
-    skip = set(skip_bones or ())
+            only = {max(candidates, key=lambda b: len(b.get('cubes') or []))['name']}
+    return protected, only, set(skip_bones or ())
+
+
+def estimate_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
+                      convert_special=False):
+    """Fast exact face/corner estimate without building output meshes.
+
+    This deliberately does not deepcopy the document or construct indexed
+    arrays. It still calls the TaCZ-faithful cube face baker, so zero-area,
+    per-face-UV and signed-size faces are counted exactly. The result is an
+    estimate of output corner vertices; final conversion remains authoritative.
+    """
+    protected, only, skip = _conversion_sets(
+        info, strategy, only_bones, skip_bones, convert_special)
+    stats = {'bones': len(info['bones']), 'converted': 0, 'protected': 0,
+             'vertices': 0, 'faces': 0, 'skipped': 0, 'converted_bones': [],
+             'mesh_objects': 0, 'mesh_vertices': 0, 'estimate_mode': 'fast-exact-faces'}
+    tw, th = info['texture_width'], info['texture_height']
+    for bone in info['bones']:
+        name = bone['name']; cubes = bone.get('cubes', []) or []
+        has_mesh = bone.get('poly_mesh') is not None
+        reason = None
+        if name in protected:
+            reason = 'hand/functional protection'
+        elif name in skip:
+            reason = '--skip-bone'
+        elif only is not None and name not in only:
+            reason = 'not selected by --bone'
+        elif not cubes and not has_mesh:
+            reason = 'no geometry'
+        elif not cubes and has_mesh:
+            reason = 'existing poly_mesh (not modified)'
+        existing_faces = len(bone['poly_mesh']['polys']) if has_mesh else 0
+        existing_corners = validate_mesh(bone['poly_mesh'], output=False) if has_mesh else 0
+        if reason:
+            if has_mesh and ('hand' in name.lower() or name in protected):
+                raise ConversionError(f'protected bone {name!r} already has poly_mesh; a hand must remain a cuboid')
+            if has_mesh:
+                stats['mesh_objects'] += 1
+                stats['mesh_vertices'] += existing_corners
+                stats['faces'] += existing_faces
+            stats['protected' if reason == 'hand/functional protection' else 'skipped'] += 1
+            continue
+        face_count = existing_faces
+        corner_count = existing_corners
+        for cube in cubes:
+            # Validate the exact TaCZ face semantics (unknown fields,
+            # material_instance, per-face UV mapping, signed/rotated cubes)
+            # without retaining the returned vertices. This keeps fast audit
+            # allocation-light while ensuring READY means worker conversion
+            # will not fail later on the same input.
+            cube_faces_count = len(cube_faces(cube, bone, tw, th))
+            face_count += cube_faces_count
+            corner_count += 4 * cube_faces_count
+        if not face_count:
+            stats['skipped'] += 1
+            continue
+        stats['converted'] += 1
+        stats['converted_bones'].append(name)
+        stats['faces'] += face_count
+        stats['vertices'] += corner_count
+        stats['mesh_vertices'] += corner_count
+        stats['mesh_objects'] += 1
+    stats['total_bones'] = len(info['bones'])
+    return stats
+
+
+def convert_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
+                     convert_special=False, reverse_winding=True):
+    """Return (new_doc, stats). Never mutates info['doc']."""
+    bones = info['bones']
+    tw, th = info['texture_width'], info['texture_height']
+    protected, only, skip = _conversion_sets(
+        info, strategy, only_bones, skip_bones, convert_special)
     stats = {'bones': [], 'converted': 0, 'protected': 0, 'vertices': 0,
              'faces': 0, 'skipped': 0, 'converted_bones': []}
     new_bones = []
@@ -475,7 +583,7 @@ def convert_geometry(info, *, strategy='safe', only_bones=None, skip_bones=None,
 
 
 def write_pack(src_root: Path, out_zip: Path, modified: dict[Path, object],
-               *, remove=()):
+               *, remove=(), compresslevel=6):
     """Copy src_root to out_zip, replacing modified files (relative paths)."""
     out_zip = out_zip.resolve()
     src_root = src_root.resolve()
@@ -490,7 +598,21 @@ def write_pack(src_root: Path, out_zip: Path, modified: dict[Path, object],
         return rel
     removed = {safe_rel(p) for p in remove}
     modified = {safe_rel(k): v for k, v in modified.items()}
-    with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    def write_value(zf, rel, data):
+        # A staged Path is the memory-safe path used by bulk conversion: the
+        # zip module reads it in chunks instead of retaining every mesh dict.
+        if isinstance(data, (str, os.PathLike)):
+            candidate = Path(data)
+            if candidate.is_file():
+                zf.write(candidate, rel)
+                return
+            data = data.encode('utf-8') if isinstance(data, str) else bytes(data)
+        elif isinstance(data, (dict, list)):
+            data = dumps(data, pretty=False)
+        zf.writestr(rel, data)
+
+    with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED,
+                         compresslevel=max(0, min(9, int(compresslevel)))) as zf:
         for path in sorted(src_root.rglob('*')):
             if not path.is_file():
                 continue
@@ -499,18 +621,13 @@ def write_pack(src_root: Path, out_zip: Path, modified: dict[Path, object],
                 continue
             data = modified.get(rel)
             if data is None:
-                data = path.read_bytes()
-            elif isinstance(data, (dict, list)):
-                data = dumps(data, pretty=True)
-            elif isinstance(data, str):
-                data = data.encode('utf-8')
-            zf.writestr(rel, data)
+                # zf.write streams the original file and avoids one full-file
+                # bytes allocation for every source entry.
+                zf.write(path, rel)
+            else:
+                write_value(zf, rel, data)
         for rel, data in modified.items():
             if rel in removed or (src_root / rel).exists():
                 continue
-            if isinstance(data, (dict, list)):
-                data = dumps(data, pretty=True)
-            elif isinstance(data, str):
-                data = data.encode('utf-8')
-            zf.writestr(rel, data)
+            write_value(zf, rel, data)
     return out_zip

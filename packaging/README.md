@@ -10,7 +10,7 @@
 
 默认输出位于隔离子目录，供手动审核与游戏内 A/B，不会直接替换 TaCZ 当前加载的原包。需遵循枪包/TaCZ/TML 的兼容要求自行测试；离线视觉 A/B 不代表 Minecraft 实机验证。
 
-`minimal` 仅转换一个安全骨骼；`all` 包含功能骨骼，界面会提示风险并二次确认。策略改变后必须重新审计。手部保护由核心服务实施。视觉 A/B 默认关闭，可在界面勾选；它只是离线辅助，不是 Minecraft 正确性证明。模型含分离特效件时，默认取景可能把主体缩得很小，需结合特写或实机检查。
+`minimal` 仅转换一个安全骨骼；`all` 包含功能骨骼，界面会提示风险并二次确认。策略改变后必须重新审计。手部保护由核心服务实施。视觉 A/B 默认关闭，可在界面勾选；它只是离线辅助，不是 Minecraft 正确性证明。模型含分离特效件时，默认取景可能把主体缩得很小，需结合特写或实机检查。常规转换默认使用 standard 验证；发布/取证可选择 strict。
 
 ## 构建（仅开发者）
 
@@ -45,3 +45,7 @@ Windows CI 用 `packaging/run_windows_smoke.ps1` 启动复制后的 `.exe`，移
 - `launcher.json`：Windows 原生执行进程退出码与收窄后的环境。
 
 转换产物和 HTML/JSON 报告保存在同级 `ToMesh-output/`，CI 一并上传。失败返回非零退出码；无图形桌面、缺服务、缺截图依赖等均明确失败。单元测试只覆盖路径和契约，不能替代这个真实 GUI 冒烟。
+
+## 性能优化
+
+快速审计、4-worker 有界并行、staging JSON、流式 ZIP 和分级验证说明见仓库 `PERFORMANCE-OPTIMIZATION-REPORT.md`。默认不生成视觉对比图；CLI 可用 `--workers 4`，需要完整取证时使用 `--verify-mode strict --full-audit`。

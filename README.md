@@ -2,7 +2,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.2.1`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.3.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
@@ -23,6 +23,8 @@
 4. 产物在 `tacz/ToMesh-output/<时间戳>/<枪包>-<枪>-safe.zip`；**源包不会被修改，也不会自动激活**。把输出 ZIP 移到 `tacz/` 并移走原包后再进游戏测试。
 
 Windows 可执行文件由 GitHub Actions 的 Windows runner 用 PyInstaller 构建，内置 Python 运行时，不需要用户安装 Python。Linux 可执行文件可用同一脚本构建。源码运行仍支持命令行：
+
+> 性能版默认不生成视觉 A/B；使用快速审计、最多 4 个有界 CPU worker、staging JSON、流式 ZIP 和 standard 回读验证，GUI 显示阶段进度条并写入 `gui.log`。GPU 不作为依赖，因为 JSON/几何/ZIP 主要是 CPU 与 I/O 工作。详细策略、实测 EOS 数据和目标机器基准脚本见 [`PERFORMANCE-OPTIMIZATION-REPORT.md`](PERFORMANCE-OPTIMIZATION-REPORT.md)。
 
 ```bash
 # 1) 只审计，不写任何转换产物
@@ -62,8 +64,11 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 | `--convert-special` | 在 `safe` 下也转换功能语义骨骼；**手部永远不会被转换**。 |
 | `--no-reverse-winding` | 保留 TaCZ 原始绕序；TML VBO 的平面法线会朝内。默认反向绕序，使 VBO 法线朝外。 |
 | `--dry-run` | 只出报告，不写包。 |
-| `--no-verify` | 跳过转换后的离线验证（不建议）。 |
-| `--visual` | 额外生成辅助 A/B 三联图；不参与通过/失败判定。 |
+| `--no-verify` | 显式跳过转换后离线验证，仅兼容旧脚本/性能测试；默认不要使用。 |
+| `--visual` | 额外生成辅助 A/B 三联图；默认关闭，不参与通过/失败判定。 |
+| `--workers 4` | 最多使用 4 个有界 CPU worker；worker 启动失败自动串行回退。 |
+| `--verify-mode standard/strict` | standard 做实际 ZIP 回读结构验证；strict 追加完整 bake 与未修改文件哈希。 |
+| `--full-audit` | 完整动画/骨骼审计，较慢；常规批处理不需要。 |
 | `--report-dir` / `--verify-dir` / `--visual-dir` | 报告和图片目录。 |
 
 ## 硬约束如何落实
@@ -147,14 +152,14 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 
 ## 验证链
 
-转换后默认执行以下离线检查，任一失败返回码 3：
+转换后默认执行 standard 离线检查，任一失败返回码 3；standard 会实际回读输出 ZIP，不把临时 staging 文件当成最终结果。完整逐字节/几何取证使用 `--verify-mode strict`：
 
 1. **包结构**：zip CRC、根 `gunpack.meta.json`、`assets/`、display 的 `model_type`/model/texture/animation 字段。
-2. **逐字节不变**：所有未修改文件（动画 JSON、贴图、index/data、lang、其它枪）与源包 SHA256 比对。
-3. **骨骼不变量**：骨骼名字集合、顺序、parent、pivot、rotation、mirror 与源模型一致。
-4. **每骨骼单 mesh**：恰好一个 `poly_mesh` 对象、无 cubes、无 n-gon、索引不越界、UV 在 `[0,1]`、无零面积面、无 NaN。
-5. **手部**：原来有 cube 的手部仍有 cube 且无 `poly_mesh`；只作为父节点的手部也无 `poly_mesh`。
-6. **几何等价**：把输出 `poly_mesh` 按 TML 的 float32 规则 bake，逐 corner 对比 TaCZ cube bake；报告最大位置/UV/法线误差。
+2. **standard 路由与 schema**：最终 ZIP 中的 display/model 路由、骨骼不变量、mesh schema、索引、UV、三角形/四边形、手部/特殊骨骼保护。
+3. **strict 逐字节不变**：所有未修改文件（动画 JSON、贴图、index/data、lang、其它枪）与源包 SHA256 比对。
+4. **骨骼不变量**：骨骼名字集合、顺序、parent、pivot、rotation、mirror 与源模型一致。
+5. **每骨骼单 mesh**：恰好一个 `poly_mesh` 对象、无 cubes、无 n-gon、索引不越界、UV 在 `[0,1]`、无零面积面、无 NaN。
+6. **strict 几何等价**：把最终 ZIP 中的输出 `poly_mesh` 按 TML 的 float32 规则 bake，逐 corner 对比 TaCZ cube bake；报告最大位置/UV/法线误差。
 7. **独立 Java 探针**（可选但已随仓库提供）：
    - `python3 verification/compare_geo.py OUT.geo.json`：直接编译 **未修改的 TML 0.1.8 `PolyMesh.java`**，并加载 **官方 0.1.8 JAR**；两者数组必须完全一致，再与 Python bake 对比。
    - `python3 verification/check_tacz_cube.py`：编译 **TaCZ 1.2.0 的 `BedrockCubeBox` / `BedrockCubePerFace` / `BedrockPart` 字节码**，与转换器的 cube 面逐顶点对比；覆盖 box UV、逐面 UV（含 TaCZ 的 east/west、up/down 互换）、mirror、inflate、45° cube 旋转/pivot。

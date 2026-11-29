@@ -232,3 +232,42 @@ class ProtectionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+class PerformancePathTests(unittest.TestCase):
+    def test_estimate_matches_conversion_for_signed_and_per_face_cubes(self):
+        from tomesh.model import estimate_geometry
+        doc = simple_doc()
+        cube = doc['minecraft:geometry'][0]['bones'][0]['cubes'][0]
+        cube['size'] = [-1, -2, -3]
+        cube['uv'] = {'east': {'uv': [0, 0], 'uv_size': [2, 2]},
+                      'west': {'uv': [2, 0], 'uv_size': [2, 2]},
+                      'up': {'uv': [4, 0], 'uv_size': [2, 2]},
+                      'down': {'uv': [6, 0], 'uv_size': [2, 2]},
+                      'north': {'uv': [8, 0], 'uv_size': [2, 2]},
+                      'south': {'uv': [10, 0], 'uv_size': [2, 2]}}
+        info = parse_geometry(doc)
+        estimate = estimate_geometry(info, strategy='all')
+        _, converted = convert_geometry(info, strategy='all')
+        self.assertEqual(estimate['converted'], converted['converted'])
+        self.assertEqual(estimate['faces'], converted['faces'])
+        self.assertEqual(estimate['mesh_vertices'], converted['mesh_vertices'])
+
+
+    def test_no_reverse_winding_is_explicitly_supported(self):
+        from tomesh.verify import compare_bone
+        info = parse_geometry(simple_doc())
+        output, stats = convert_geometry(info, strategy='all', reverse_winding=False)
+        bone_name = stats['converted_bones'][0]
+        source_bone = info['by_name'][bone_name]
+        output_bone = next(b for b in output['minecraft:geometry'][0]['bones']
+                           if b['name'] == bone_name)
+        result = compare_bone(info, source_bone, output_bone['poly_mesh'],
+                              normal_sign=-1)
+        self.assertTrue(result['ok'])
+        self.assertLess(result['min_normal_signed_dot'], -0.999)
+
+    def test_estimate_respects_skip_bones(self):
+        from tomesh.model import estimate_geometry
+        info = parse_geometry(simple_doc())
+        estimate = estimate_geometry(info, strategy='all', skip_bones=['root', 'righthand_pos'])
+        self.assertEqual(estimate['converted'], 0)

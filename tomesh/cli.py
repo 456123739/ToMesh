@@ -5,6 +5,7 @@ import copy
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from .audit import audit_gun, blocked_audit, render_markdown
@@ -12,10 +13,10 @@ from .anim import key_times, sample_animation
 from .geometry import ConversionError, f32
 from .jsonio import dumps, write_json, digest
 from .model import (MaterializedPack, convert_geometry, load_pack,
-                    parse_geometry, write_pack)
+                    parse_geometry, validate_conversion_ref, write_pack)
 from .verify import verify_conversion, verify_zip
 
-VERSION = '0.2.1'
+VERSION = '0.3.0'
 TARGET = 'TML 0.1.8 (a3faaaf, TaCZ 1.1.x) / TML 0.2.1-hotfix (507adf5, TaCZ 1.2.0)'
 
 
@@ -41,30 +42,46 @@ def _audit(pack, refs, args):
     return audits
 
 
-def cmd_audit(args):
-    with MaterializedPack(Path(args.pack)) as root:
-        pack = load_pack(root)
-        refs = _select(pack, args)
-        if not refs:
-            raise ConversionError('no gun displays selected')
-        audits = _audit(pack, refs, args)
-        md = render_markdown(audits, tool_version=VERSION, target=TARGET)
-        report_dir = Path(args.report_dir) if args.report_dir else Path.cwd() / 'reports'
-        report_dir.mkdir(parents=True, exist_ok=True)
-        label = refs[0].stem if len(refs) == 1 else 'all'
-        stem = f'{Path(args.pack).stem}-{label}-{args.strategy}'
-        md_path = report_dir / f'{stem}-readiness.md'
-        md_path.write_text(md, encoding='utf-8')
-        json_path = md_path.with_suffix('.json')
-        write_json(json_path, {'tool': VERSION, 'target': TARGET, 'audits': audits})
-        print(md)
-        print(f'[ToMesh] 报告已写入 {md_path}')
-        print(f'[ToMesh] 机器可读报告 {json_path}')
-        blocked = [a for a in audits if a['verdict'] == 'BLOCKED']
-        return 2 if blocked else 0
+def _progress_printer():
+    last = {'at': 0.0, 'current': -1, 'total': 0, 'stage': ''}
+    def emit(message, current=0, total=0):
+        now = time.monotonic()
+        stage = str(message).split(' ', 1)[0]
+        step = max(1, int(total) // 100) if isinstance(total, (int, float)) and total else 1
+        should = (current == 0 or current == total or stage != last['stage'] or
+                  current - last['current'] >= step or now - last['at'] >= 0.75)
+        if should:
+            print(f'[ToMesh] {message}', file=sys.stderr, flush=True)
+            last.update(at=now, current=current, total=total, stage=stage)
+    return emit
 
+
+def cmd_audit(args):
+    from .service import inspect_pack
+    report_dir = Path(args.report_dir) if args.report_dir else Path.cwd() / 'reports'
+    progress = _progress_printer()
+    result = inspect_pack(Path(args.pack), strategy=args.strategy,
+                          progress=progress, fast=not args.full_audit,
+                          detail=args.full_audit, workers=args.workers,
+                          only_bones=args.bone, skip_bones=args.skip_bone,
+                          convert_special=args.convert_special, gun_ids=args.gun)
+    audits = result.get('audits') or []
+    md = render_markdown(audits, tool_version=VERSION, target=TARGET)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    selected = args.gun or []
+    label = selected[0].split(':')[-1] if len(selected) == 1 else 'all'
+    stem = f'{Path(args.pack).stem}-{label}-{args.strategy}'
+    md_path = report_dir / f'{stem}-readiness.md'
+    md_path.write_text(md, encoding='utf-8')
+    json_path = md_path.with_suffix('.json')
+    write_json(json_path, {'tool': VERSION, 'target': TARGET, **result})
+    print(md)
+    print(f'[ToMesh] 报告已写入 {md_path}')
+    print(f'[ToMesh] 机器可读报告 {json_path}')
+    return 2 if result.get('blocked') else 0
 
 def _convert_one(pack, ref, args):
+    validate_conversion_ref(ref)
     if not ref.model_id:
         raise ConversionError(f'{ref.display_id}: no model')
     if ref.model_id.lower().endswith('.json'):
@@ -102,102 +119,32 @@ def _convert_one(pack, ref, args):
 
 
 def cmd_convert(args):
-    with MaterializedPack(Path(args.pack)) as root:
-        pack = load_pack(root)
-        refs = _select(pack, args)
-        if not refs:
-            raise ConversionError('no gun displays selected')
-        audits = _audit(pack, refs, args)
-        md = render_markdown(audits, tool_version=VERSION, target=TARGET)
-        label = refs[0].stem if len(refs) == 1 else 'all'
-        stem = f'{Path(args.pack).stem}-{label}-{args.strategy}'
-        report_dir = Path(args.report_dir) if args.report_dir else Path.cwd() / 'reports'
-        report_dir.mkdir(parents=True, exist_ok=True)
-        md_path = report_dir / f'{stem}-readiness.md'
-        md_path.write_text(md, encoding='utf-8')
-        write_json(md_path.with_suffix('.json'),
-                   {'tool': VERSION, 'target': TARGET, 'audits': audits})
-        # Report is always emitted before any pack file is written.
-        print(md)
-        print(f'[ToMesh] 报告已写入 {md_path}')
-        blocked = [a for a in audits if a['verdict'] == 'BLOCKED']
-        if blocked and args.gun:
-            print('[ToMesh] 指定的枪械 BLOCKED，未写入转换产物：'
-                  + ', '.join(a['display_id'] for a in blocked), file=sys.stderr)
-            return 2
-        if blocked:
-            print('[ToMesh] 跳过 BLOCKED 枪械：'
-                  + ', '.join(a['display_id'] for a in blocked), file=sys.stderr)
-            pairs = [(r, a) for r, a in zip(refs, audits) if a['verdict'] != 'BLOCKED']
-            if not pairs:
-                print('[ToMesh] 没有可转换枪械。', file=sys.stderr)
-                return 2
-            refs = [r for r, _ in pairs]
-            audits = [a for _, a in pairs]
-        if args.dry_run:
-            print('[ToMesh] --dry-run：只生成报告，未写入转换产物。')
-            return 0
-        converted = {}
-        modified = {}
-        for ref, audit in zip(refs, audits):
-            c = _convert_one(pack, ref, args)
-            converted[ref.display_id] = c
-            modified[c['display_rel']] = c['display']
-            modified[c['new_geo_rel']] = c['geo']
-        out_zip = Path(args.out) if args.out else Path.cwd() / 'dist' / f'{stem}.zip'
-        out_zip = out_zip.resolve()
-        write_pack(pack.root, out_zip, modified)
-        print(f'[ToMesh] 已写入 {out_zip} ({out_zip.stat().st_size} bytes)')
-
-    # Verification reads the produced zip and a fresh materialization of the
-    # source pack, so the staging directory above can be safely gone.
-    result = {'tool': VERSION, 'target': TARGET, 'zip': str(out_zip),
-              'sha256': digest(out_zip.read_bytes()), 'checks': [], 'visual': [],
-              'warnings': [],
-              'converted': {k: {kk: vv for kk, vv in v.items()
-                                if kk in ('display_rel','new_geo_rel','old_model','new_model','stats')}
-                            for k, v in converted.items()}}
-    ok = True
-    if not args.no_verify:
-        result['checks'].extend(verify_zip(out_zip, result))
-        with MaterializedPack(Path(args.pack)) as verify_root:
-            src_pack = load_pack(verify_root)
-            with MaterializedPack(out_zip) as out_root:
-                out_pack = load_pack(out_root)
-                checks = verify_conversion(src_pack, out_pack, audits, converted)
-                result['checks'].extend(checks)
-                ok = all(c['ok'] for c in result['checks'])
-                if args.visual:
-                    try:
-                        from .visual import render_ab
-                    except Exception as exc:
-                        result['visual'].append({'error': f'visual renderer unavailable: {exc}'})
-                    else:
-                        for ref, audit in zip(refs, audits):
-                            c = converted[ref.display_id]
-                            out_geo = parse_geometry(out_pack.read_json(out_pack.geo_path(c['new_model'])),
-                                                     c['new_model'])
-                            tex = out_pack.texture_path(ref.texture_id) if ref.texture_id else None
-                            if not tex or not tex.exists():
-                                result['visual'].append({'gun': ref.display_id, 'error': 'texture missing'})
-                                continue
-                            poses = _poses(ref, src_pack)
-                            vis = render_ab(c['source_info'], out_geo, tex,
-                                            Path(args.visual_dir or (out_zip.parent / 'visual' / ref.stem)),
-                                            poses=poses)
-                            result['visual'].extend(vis)
-        if result['visual']:
-            for v in result['visual']:
-                if 'error' in v:
-                    result['warnings'] = result.get('warnings', []) + [f'visual: {v["error"]}']
-        verify_md = Path(args.verify_dir or (out_zip.parent / 'reports')) / f'{out_zip.stem}-verify.md'
-        _write_verify(verify_md, result)
-        write_json(verify_md.with_suffix('.json'), result)
-        print(f'[ToMesh] 验证: {"PASS" if ok else "FAIL"} → {verify_md}')
-        if not ok:
-            return 3
-    return 0
-
+    from .service import convert_pack
+    if args.dry_run:
+        # Keep dry-run strictly report-only and avoid constructing any output.
+        return cmd_audit(args)
+    out_path = Path(args.out).resolve() if args.out else None
+    output_dir = out_path.parent if out_path else (Path.cwd() / 'dist')
+    report_dir = Path(args.verify_dir or args.report_dir).resolve() if (args.verify_dir or args.report_dir) else output_dir / 'reports'
+    if args.no_verify:
+        print('[ToMesh] 警告：--no-verify 将跳过转换后离线验证；仅用于明确的性能/兼容场景。', file=sys.stderr)
+    result = convert_pack(
+        Path(args.pack), output_dir, gun_ids=args.gun, strategy=args.strategy,
+        visual=bool(args.visual), progress=_progress_printer(), workers=args.workers,
+        verify_mode=('none' if args.no_verify else args.verify_mode), full_audit=args.full_audit,
+        only_bones=args.bone, skip_bones=args.skip_bone,
+        convert_special=args.convert_special,
+        reverse_winding=not args.no_reverse_winding,
+        output_path=out_path, report_dir=report_dir,
+        visual_dir=args.visual_dir,
+    )
+    print(f'[ToMesh] 已写入 {result["output_zip"]} ({Path(result["output_zip"]).stat().st_size} bytes)')
+    print(f'[ToMesh] 验证：{"PASS" if result.get("ok") else "FAIL"} · '
+          f'{result.get("elapsed_seconds", 0):.1f}s · {result.get("verify_mode", "standard")}')
+    print(f'[ToMesh] 报告：{result.get("report_html")}')
+    if result.get('readiness_report'):
+        print(f'[ToMesh] 就绪报告：{result["readiness_report"]}')
+    return 0 if result.get('ok') else 3
 
 def _poses(ref, pack):
     """Rest plus a small, honest sample of exact keyframes from the pack.
@@ -287,16 +234,23 @@ def main(argv=None):
                         help='also convert special/functional bones; does NOT override hands')
         sp.add_argument('--no-reverse-winding', action='store_true',
                         help='keep TaCZ cube winding (TML VBO flat normals become inward)')
-        sp.add_argument('--report-dir', help='readiness report directory')
+        sp.add_argument('--report-dir', help='readiness/report directory')
+        sp.add_argument('--workers', type=int, default=None,
+                        help='CPU worker processes (default: min(4, CPU count)); GPU is not used for JSON/ZIP work')
+        sp.add_argument('--full-audit', action='store_true',
+                        help='slow forensic audit: load animations and build exact conversion estimates')
         if name == 'audit':
             sp.set_defaults(func=cmd_audit)
         else:
             sp.add_argument('--out', help='output .zip (default ./dist/<pack>_<gun>.zip)')
             sp.add_argument('--dry-run', action='store_true', help='report only; write no pack')
-            sp.add_argument('--no-verify', action='store_true')
+            sp.add_argument('--no-verify', action='store_true',
+                            help='显式跳过转换后离线验证（兼容旧脚本；默认仍验证）')
             sp.add_argument('--visual', action='store_true', help='render offline A/B images')
             sp.add_argument('--visual-dir', help='visual output directory')
-            sp.add_argument('--verify-dir', help='verification report directory')
+            sp.add_argument('--verify-dir', help='verification/report directory')
+            sp.add_argument('--verify-mode', choices=('standard', 'strict'), default='standard',
+                            help='standard checks generated meshes; strict adds full bake and byte checks')
             sp.set_defaults(func=cmd_convert)
     args = p.parse_args(argv)
     try:

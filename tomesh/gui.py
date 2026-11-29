@@ -120,6 +120,11 @@ class ToMeshApp:
         self.guns: dict[str, dict] = {}
         self.checked: set[str] = set()
         self.logs: list[str] = []
+        self._last_gui_log_at = 0.0
+        self._last_gui_log_message = ''
+        self._gui_log_pending = None
+        self._gui_log_flush_scheduled = False
+        self.max_log_lines = 2000
         self.phase = 'starting'
         self.history: list[dict] = []
         self.heartbeats = 0
@@ -297,13 +302,56 @@ class ToMeshApp:
         self.history.append({'phase': phase, 'at': datetime.now().isoformat(timespec='milliseconds'),
                              'heartbeat': self.heartbeats})
 
-    def _log(self, message):
-        text = f'[{datetime.now():%H:%M:%S}] {message}'
-        self.logs.append(text)
+    def _append_log_widget(self, text):
+        self._last_gui_log_at = time.monotonic()
         self.log_text.configure(state='normal')
         self.log_text.insert('end', text + '\n')
+        # Bound the Tk text widget too; deleting old lines is much cheaper than
+        # letting a 2000-gun run accumulate an unbounded widget.
+        line_count = int(self.log_text.index('end-1c').split('.')[0])
+        if line_count > self.max_log_lines:
+            self.log_text.delete('1.0', f'{line_count - self.max_log_lines}.0')
         self.log_text.see('end')
         self.log_text.configure(state='disabled')
+
+    def _flush_pending_log(self):
+        self._gui_log_flush_scheduled = False
+        pending = self._gui_log_pending
+        self._gui_log_pending = None
+        if pending:
+            text, raw = pending
+            if raw != self._last_gui_log_message:
+                self._last_gui_log_message = raw
+                self._append_log_widget(text)
+
+    def _schedule_log_flush(self):
+        if not self._gui_log_flush_scheduled and self.root.winfo_exists():
+            self._gui_log_flush_scheduled = True
+            self.root.after(125, self._flush_pending_log)
+
+    def _log(self, message, *, force=False):
+        raw = str(message)
+        text = f'[{datetime.now():%H:%M:%S}] {raw}'
+        # Keep the complete bounded in-memory/file log even when the visible
+        # widget is throttled. Deduplicate by raw message, not timestamp.
+        if not force and raw == self._last_gui_log_message:
+            return
+        self.logs.append(text)
+        if len(self.logs) > self.max_log_lines:
+            del self.logs[:-self.max_log_lines]
+        now = time.monotonic()
+        if force:
+            self._gui_log_pending = None
+            self._gui_log_flush_scheduled = False
+            self._last_gui_log_message = raw
+            self._append_log_widget(text)
+            return
+        if now - self._last_gui_log_at < 0.125:
+            self._gui_log_pending = (text, raw)
+            self._schedule_log_flush()
+            return
+        self._last_gui_log_message = raw
+        self._append_log_widget(text)
 
     def _update_controls(self):
         idle = not self.busy and not self.closing
@@ -364,6 +412,7 @@ class ToMeshApp:
                     self.progressbar.configure(mode='determinate', maximum=total, value=max(0, min(current, total)))
             else:
                 self.busy = False
+                self._flush_pending_log()
                 self.progressbar.stop()
                 self.progressbar.configure(mode='determinate', maximum=100, value=0)
                 if self.closing:
@@ -623,7 +672,10 @@ class ToMeshApp:
         def convert(progress, cancel):
             from .service import convert_pack
             return convert_pack(source, output_dir, gun_ids=ids, strategy=strategy, visual=visual,
-                                progress=progress, cancel=cancel)
+                                progress=progress, cancel=cancel,
+                                audit_cache=(self.inspection or {}).get('audits'),
+                                audit_source=(self.inspection or {}).get('source'),
+                                audit_signature=(self.inspection or {}).get('source_signature'))
         self._start_task('converting', convert, self._converted)
 
     def _converted(self, result):
@@ -637,10 +689,10 @@ class ToMeshApp:
             self.progressbar.configure(value=100)
             self.status_var.set(f'完成：已转换 {result.get("converted_guns", 0)} 把枪。源包未替换，产物未激活。')
             self.result_var.set(f'输出：{result.get("output_zip") or self.output_dir}   ·   请查看报告后手动测试。')
-            self._log(self.status_var.get())
+            self._log(self.status_var.get(), force=True)
         else:
             self.status_var.set('转换或验证未通过；请查看日志与 HTML 报告。')
-            self._log(self.status_var.get())
+            self._log(self.status_var.get(), force=True)
             if not self.smoke_dir:
                 messagebox.showerror('转换未通过', self.status_var.get(), parent=self.root)
         self._persist_log()
@@ -658,7 +710,8 @@ class ToMeshApp:
     def _cancelled(self, message):
         self._record_phase('cancelled')
         self.status_var.set('已取消。已有部分报告可在输出文件夹查看；源包未替换。')
-        self._log(message)
+        self._log(message, force=True)
+        self._flush_pending_log()
         self._persist_log()
         if self.smoke_dir:
             self._finish_smoke(False, '冒烟测试被取消。')
@@ -666,9 +719,10 @@ class ToMeshApp:
     def _fail(self, message, trace=''):
         self._record_phase('error')
         self.status_var.set('操作失败；请查看运行日志。')
-        self._log(message)
+        self._log(message, force=True)
         if trace:
-            self._log(trace)
+            self._log(trace, force=True)
+        self._flush_pending_log()
         self._persist_log()
         if self.smoke_dir:
             self._finish_smoke(False, message)
@@ -680,6 +734,7 @@ class ToMeshApp:
 
     def _persist_log(self):
         directory = self.smoke_dir or self.output_dir
+        self._flush_pending_log()
         if directory:
             try:
                 directory.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Desktop entry point, also used by PyInstaller's native executable."""
 from pathlib import Path
+import multiprocessing
 
 
 def main():
@@ -9,4 +10,5 @@ def main():
 
 
 if __name__ == '__main__':
+    multiprocessing.freeze_support()
     raise SystemExit(main())

@@ -1,0 +1,139 @@
+# ToMesh 性能优化更新报告
+
+版本：ToMesh v0.3.0-performance，源码优化提交待发布。  
+目标：16 GB RAM、4 核 CPU、1000–2000 把枪，常规处理尽量控制在 3 分钟内。  
+默认行为：**不渲染离线对比图**；视觉 A/B 只有用户显式勾选 `--visual` 或 GUI 勾选时才运行。
+
+## 已完成的优化
+
+### 1. 快速审计路径
+
+- 默认审计不再对每把枪调用完整 `convert_geometry` 估算。
+- 新增 `estimate_geometry` / `estimate_cube_faces`，只做 TaCZ 语义需要的面数、退化面、UV 存在性、保护骨骼和 mesh 数统计，不构造完整 indexed mesh。
+- 快速审计不加载动画 JSON，不计算动画 keyframe 合并签名；动画文件在转换时仍原样复制，`--full-audit` 保留完整审计。
+- 解析后的 geometry 使用有上限 LRU cache，避免重复 display 指向同一模型时重复 JSONC 解析，同时不把 1000–2000 个大模型永久留在内存。
+- 默认快速审计结果不保留每根骨骼的详细 rows，报告只保留转换所需摘要；完整报告使用 `--full-audit`。
+
+### 2. 有界并行转换
+
+- 新增 `tomesh/parallel.py`。
+- 4 worker 上限，默认 `min(4, CPU count)`；支持 `--workers N`，实际仍限制为 4。
+- 每个 worker 只把一个 compact JSON 写入 staging 文件，不通过 IPC 返回完整 mesh 文档。
+- 父进程只接收路径、统计和骨骼元数据，避免 1000 把枪同时堆积在 pickle 队列和 RAM。
+- in-flight 队列上限为 `workers * 2`。
+- 相同 geometry resource 被去重，只转换一次。
+- Windows/PyInstaller 入口加入 `multiprocessing.freeze_support()`。
+
+### 3. 流式写包和低内存
+
+- 未修改源文件通过 `ZipFile.write()` 流式复制，不再逐文件 `read_bytes()` 后持有 bytes。
+- 新 mesh 通过 staging `Path` 直接写入 ZIP，不在父进程重新保留全部 mesh dict。
+- 默认 ZIP DEFLATE level 6，兼顾速度和包体。
+- 输出临时 staging 在完成或异常后清理。
+
+### 4. 分级验证
+
+默认 `standard`（`--no-verify` 是显式例外）：
+
+- 先由 worker 对每个转换骨骼执行 TaCZ-faithful cube bake、signed normal、位置/UV 质量检查；
+- 写 ZIP 后再 materialize 最终 ZIP，检查最终 display/geo routing、骨骼和 mesh schema；
+- staged geometry schema；
+- 每个 mesh 的 index、triangle/quad、UV range；
+- 骨骼名称、pivot、parent、rotation、mirror；
+- hand/special bone 仍保持 cube；
+- display routing、model_type、texture/animation 字段；
+- 输出 ZIP CRC 和新增条目存在。
+
+`--verify-mode strict` 额外执行：
+
+- 输出 ZIP 重新 materialize；
+- 每个转换骨骼完整 cube bake 对比；
+- signed normal、位置和 UV 误差检查；
+- 未修改文件逐文件 SHA-256。
+
+因此普通 1000 枪处理不再为每个无关资源做完整哈希和全量二次 bake；release/取证时仍可使用 strict。旧参数 `--no-verify` 会跳过最终 ZIP 回读并在报告中标记 `verification_skipped=true`，只建议用于明确的性能测试。
+
+### 5. 进度条和日志
+
+GUI 现在：
+
+- 审计、转换、写包、验证均有阶段进度；
+- 显示确定性进度条，而非一直 indeterminate；
+- 日志包含阶段、枪械、计数和耗时；
+- 可取消，worker 安全结束，不强杀写包线程；
+- 可见日志限制 2,000 行，更新频率限制为 8 Hz，避免日志窗口成为瓶颈；完整日志仍写入 `gui.log`。
+
+CLI 现在通过 stderr 输出节流后的实时阶段日志；stdout 保留报告内容，适合重定向。
+
+## 命令行
+
+普通快速转换：
+
+```bash
+python ToMesh.py convert PACK.zip --workers 4
+```
+
+严格验证：
+
+```bash
+python ToMesh.py convert PACK.zip --workers 4 --verify-mode strict
+```
+
+完整审计：
+
+```bash
+python ToMesh.py audit PACK.zip --full-audit
+```
+
+视觉图默认关闭；显式启用：
+
+```bash
+python ToMesh.py convert PACK.zip --visual --visual-dir reports/visual
+```
+
+## 实测证据
+
+测试资源：EOS Dawn Goddess Lab，25 indexed guns、24 可审计、21,851 cubes；只读源包 SHA-256：
+`0b490c48b3ce16c2dc15f8822fd488901bd04f46c7d647d91cffca758ec71bb3`。
+
+Linux 本机 microbenchmark（4 workers；当前完整输出回读路径）：
+
+| 工作 | 时间 | 峰值 RSS |
+|---|---:|---:|
+| EOS 快速审计 25 枪 | 1.7 s | 约 50 MiB（单独审计进程） |
+| EOS 全部 24 可转换枪，standard，无视觉 | 17.8 s | 约 116 MiB |
+| EOS 最大 `eos_helenas_nail`，standard，无视觉 | 约 5.8 s | 约 117 MiB |
+| Helena strict，无视觉 | 9.3 s | 未单独记录 |
+| EOS 25 枪完整审计 `--full-audit` | 约 27 s | 旧路径约 50 MiB |
+| 合成 1000 枪、4 workers、standard | 11.1 s | 父进程约 83 MiB；子进程统计约 35 MiB |
+| 合成 20 枪、2 workers | 0.21 s | 仅用于回归，不代表真实枪包 |
+
+EOS 全量 standard 结果（优化前次测量）：
+
+- 24 枪成功转换，1 枪因缺外部 `setsentinel` 资源 BLOCKED；
+- 2,521 项 standard checks 通过；
+- 视觉渲染关闭；
+- standard 最终 ZIP 回读与 changed-entry 内容哈希检查通过；
+- 输出包约 17.77 MB；
+- 过程峰值 RSS 约 116 MiB。
+
+这些是开发机实测，不是对用户 4 核机器的保证。真实 1000–2000 枪的时间与模型复杂度、磁盘、压缩包大小、重复模型比例有关；新增 `packaging/benchmark_bulk.py` 可在目标机器做真实容量测试：
+
+```bash
+python packaging/benchmark_bulk.py --guns 1000 --workers 4 --keep
+```
+
+该脚本会生成合成 3-cube/gun 压力包、运行完整 service pipeline、输出 elapsed、RSS、checks 和 progress 事件，但不能替代真实枪包测试。
+
+## GPU 说明
+
+本工具没有把 JSONC 解析、Python 几何构造、ZIP 压缩搬到 GPU：这些步骤是 CPU、分支和文件 I/O 密集，GPU 通常不会带来稳定收益；强行引入 CUDA/OpenCL 会增加驱动、显存和打包依赖，反而损害“放到 tacz 文件夹双击运行”。
+
+当前采取的加速是 4 个有界 CPU worker + 流式 I/O + staging，兼容没有 GPU 的机器，也能在有 GPU 的机器上稳定运行。GPU 更适合未来的离线视觉光栅化，但运行时已经默认不渲染视觉图，所以不把 GPU 作为普通转换依赖。
+
+## 仍然存在的边界
+
+- 未在用户目标 4 核/16 GB 机器上实测，因此 3 分钟目标是设计目标，不是已保证的实机结果。
+- strict 模式会明显慢于 standard；普通批处理使用 standard，发布前可对抽样枪或完整包再跑 strict。
+- Minecraft 实机 A/B 仍需用户执行；性能优化没有改变这一验证边界。
+- Windows exe 需要重新打包发布才能包含本次优化代码；当前仓库源码和测试已更新，现有 v0.2.1 release exe 仍是优化前构建。

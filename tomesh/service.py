@@ -11,15 +11,17 @@ import html
 import json
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 from .audit import audit_gun, blocked_audit, render_markdown
 from .jsonio import ConversionError, digest, dumps, loads, write_json
 from .model import (MaterializedPack, convert_geometry, load_pack,
-                    parse_geometry, write_pack)
-from .verify import verify_conversion, verify_zip
+                    parse_geometry, validate_conversion_ref, write_pack)
+from .parallel import audit_to_results, convert_to_staging, effective_workers
+from .verify import verify_conversion, verify_staged_conversion, verify_zip
 
-VERSION = '0.2.1'
+VERSION = '0.3.0'
 
 
 def _progress(progress, message, current=0, total=0):
@@ -82,36 +84,134 @@ def _gun_record(ref, audit):
     }
 
 
-def inspect_pack(source: Path, strategy: str = 'safe', progress=None, cancel=None) -> dict:
+
+def _file_digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def _source_signature(path: Path):
+    """Cheap mutation guard for reusing a GUI audit without hashing a ZIP."""
+    path = Path(path).resolve()
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return f'file:{stat.st_size}:{stat.st_mtime_ns}'
+
+
+def _ref_payload(ref):
+    return {
+        'kind': ref.kind, 'index_id': ref.index_id, 'display_id': ref.display_id,
+        'display_path': str(ref.display_path), 'display': ref.display,
+        'model_id': ref.model_id, 'texture_id': ref.texture_id,
+        'animation_id': ref.animation_id, 'data_id': ref.data_id,
+        'index_path': str(ref.index_path) if ref.index_path else None,
+    }
+
+
+def _compact_audit(audit):
+    """Return only fields needed for the bulk GUI/report path."""
+    keys = ('display_id', 'index_id', 'model_id', 'model_path', 'texture_id',
+            'texture_path', 'animation_id', 'animation_path', 'texture_size',
+            'bone_count', 'cube_count', 'hand_cubes', 'special_cubes', 'mixed',
+            'roots', 'protected', 'special', 'estimated', 'strategy',
+            'skip_bones', 'convert_special', 'audit_mode', 'warnings', 'notes', 'verdict',
+            'recommended', 'detail', 'rows', 'merge_groups', 'isolated')
+    result = {key: audit.get(key) for key in keys}
+    # render_markdown remains useful for compact fast reports; empty detail
+    # sections are explicit rather than causing a KeyError or implying that
+    # animation-channel analysis was performed.
+    result['rows'] = result.get('rows') or []
+    result['merge_groups'] = result.get('merge_groups') or []
+    result['isolated'] = result.get('isolated') or []
+    return result
+
+
+def _ref_matches(ref, selector: str) -> bool:
+    norm = selector.split(':', 1)[-1]
+    model_tail = ref.model_id.split(':', 1)[-1] if ref.model_id else ''
+    candidates = {
+        ref.index_id, ref.display_id, ref.display_id.split(':', 1)[-1],
+        ref.stem, model_tail, Path(model_tail).name if model_tail else '',
+    }
+    return norm in candidates or selector in candidates
+
+
+def _audit_refs(pack, refs, strategy, *, fast=True, detail=False, workers=None,
+                progress=None, cancel=None, only_bones=None, skip_bones=None,
+                convert_special=False):
+    """Audit selected refs, using bounded processes only for bulk fast mode."""
+    count = effective_workers(workers, task_count=max(1, len(refs)))
+    if fast and not detail and len(refs) >= 8 and count > 1:
+        tasks = [{
+            'index': index, 'root': str(pack.root), 'namespace': pack.namespace,
+            'ref': _ref_payload(ref), 'strategy': strategy,
+            'only_bones': only_bones, 'skip_bones': skip_bones,
+            'convert_special': convert_special,
+        } for index, ref in enumerate(refs)]
+        audits = audit_to_results(tasks, workers=workers, progress=progress, cancel=cancel)
+        for index, audit in enumerate(audits):
+            if not isinstance(audit, dict) or not audit.get('display_id') or 'verdict' not in audit:
+                audits[index] = blocked_audit(
+                    refs[index], ConversionError('审计 worker 无完整结果'), strategy=strategy)
+        return audits
+    audits = []
+    total = len(refs)
+    for index, ref in enumerate(refs, 1):
+        if _cancelled(cancel):
+            raise ConversionError('已取消')
+        try:
+            validate_conversion_ref(ref)
+            audit = audit_gun(pack, ref, strategy=strategy, only_bones=only_bones,
+                              skip_bones=skip_bones, convert_special=convert_special,
+                              fast=fast, detail=detail,
+                              content_hash=not fast)
+        except Exception as exc:
+            audit = blocked_audit(ref, exc, strategy=strategy)
+        audits.append(audit)
+        _progress(progress, f'审计 {ref.index_id}（{index}/{total}）', index, total)
+    return audits
+
+def inspect_pack(source: Path, strategy: str = 'safe', progress=None, cancel=None,
+                 *, fast=True, detail=False, workers=None, only_bones=None,
+                 skip_bones=None, convert_special=False, gun_ids=None) -> dict:
+    """Audit a pack with a bounded-memory fast profile by default."""
     source = Path(source).resolve()
+    started = time.perf_counter()
     with MaterializedPack(source) as root:
         pack = load_pack(root)
+        pack.geometry_cache_limit = 8
         refs = [d for d in pack.displays if d.kind == 'gun']
-        guns = []
+        wanted = set(gun_ids or [])
+        if wanted:
+            refs = [r for r in refs if any(_ref_matches(r, selector) for selector in wanted)]
+        if not refs:
+            raise ConversionError('没有匹配的枪械')
         total = len(refs)
-        _progress(progress, f'发现 {total} 把枪，开始逐枪审计', 0, total)
-        for i, ref in enumerate(refs):
-            if _cancelled(cancel):
-                raise ConversionError('已取消')
-            try:
-                audit = audit_gun(pack, ref, strategy=strategy)
-            except ConversionError as exc:
-                audit = blocked_audit(ref, exc, strategy=strategy)
-            guns.append(_gun_record(ref, audit))
-            _progress(progress, f'审计 {ref.index_id}（{i+1}/{total}）', i + 1, total)
-        warnings = list(pack.warnings)
+        count = effective_workers(workers, task_count=max(1, total))
+        _progress(progress, f'发现 {total} 把枪，开始{("完整" if not fast else "快速")}审计（{count} workers）', 0, total)
+        audits = _audit_refs(pack, refs, strategy, fast=fast, detail=detail,
+                             workers=workers, progress=progress, cancel=cancel,
+                             only_bones=only_bones, skip_bones=skip_bones,
+                             convert_special=convert_special)
+        guns = [_gun_record(ref, audit) for ref, audit in zip(refs, audits)]
+        elapsed = time.perf_counter() - started
+        _progress(progress, f'审计完成：READY {sum(g["verdict"] == "READY" for g in guns)} / '
+                           f'CAUTION {sum(g["verdict"] == "CAUTION" for g in guns)} / '
+                           f'BLOCKED {sum(g["verdict"] == "BLOCKED" for g in guns)}，耗时 {elapsed:.1f}s', total, total)
         return {
-            'tool': VERSION,
-            'source': str(source),
-            'namespace': pack.namespace,
-            'strategy': strategy,
-            'guns': guns,
-            'warnings': warnings,
+            'tool': VERSION, 'source': str(source),
+            'source_signature': _source_signature(source), 'namespace': pack.namespace,
+            'strategy': strategy, 'audit_mode': 'full' if not fast else 'fast',
+            'guns': guns, 'audits': [_compact_audit(a) if fast else a for a in audits],
+            'warnings': list(pack.warnings),
             'ready': sum(1 for g in guns if g['verdict'] == 'READY'),
             'caution': sum(1 for g in guns if g['verdict'] == 'CAUTION'),
             'blocked': sum(1 for g in guns if g['verdict'] == 'BLOCKED'),
+            'elapsed_seconds': round(elapsed, 3),
         }
-
 
 def _convert_ref(pack, ref, strategy):
     if not ref.model_id:
@@ -194,106 +294,297 @@ code{{background:#eef2f7;padding:1px 5px;border-radius:4px}} .ok{{color:#17633c}
 </html>''', encoding='utf-8')
 
 
-def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = None,
-                 strategy: str = 'safe', visual: bool = True,
-                 progress=None, cancel=None) -> dict:
-    source = Path(source).resolve()
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if source.is_dir() and (output_dir == source or source in output_dir.parents):
-        raise ConversionError('输出目录不能位于源枪包内部')
-    with MaterializedPack(source) as root:
-        pack = load_pack(root)
-        refs = [d for d in pack.displays if d.kind == 'gun']
-        wanted = set(gun_ids or [])
-        if wanted:
-            refs = [r for r in refs if r.index_id in wanted or r.display_id in wanted
-                    or r.display_id.split(':', 1)[-1] in wanted]
-        if not refs:
-            raise ConversionError('没有匹配的枪械')
-        audits, converted, warnings = [], [], []
-        total = len(refs)
-        for i, ref in enumerate(refs):
-            if _cancelled(cancel):
-                raise ConversionError('已取消')
-            try:
-                audit = audit_gun(pack, ref, strategy=strategy)
-            except ConversionError as exc:
-                audit = blocked_audit(ref, exc, strategy=strategy)
-            audits.append(audit)
-            if audit['verdict'] == 'BLOCKED':
-                warnings.append(f'{ref.index_id}: {audit["warnings"][0] if audit["warnings"] else "BLOCKED"}')
-                _progress(progress, f'跳过 {ref.index_id}（BLOCKED）', i + 1, total)
-                continue
-            try:
-                c = _convert_ref(pack, ref, strategy)
-            except ConversionError as exc:
-                warnings.append(f'{ref.index_id}: 转换失败：{exc}')
-                _progress(progress, f'跳过 {ref.index_id}（{exc}）', i + 1, total)
-                continue
-            converted.append((ref, c))
-            _progress(progress, f'转换 {ref.index_id}（{i+1}/{total}）', i + 1, total)
-        if not converted:
-            raise ConversionError('没有可转换枪械：' + ('；'.join(warnings) or '全部被跳过'))
-        label = converted[0][0].index_id if len(converted) == 1 else f'{len(converted)}guns'
-        out_zip = output_dir / f'{source.stem}-{label}-{strategy}.zip'
-        modified = {}
-        for ref, c in converted:
-            modified[c['display_rel']] = c['display']
-            modified[c['new_geo_rel']] = c['geo']
-        write_pack(pack.root, out_zip, modified)
-        _progress(progress, f'已写入 {out_zip.name}，开始独立验证', total, total)
-        checks = verify_zip(out_zip, {})
-        with MaterializedPack(out_zip) as out_root:
-            out_pack = load_pack(out_root)
-            # verify_conversion expects dict keyed by display_id with converted data
-            conv_map = {ref.display_id: c for ref, c in converted}
-            checks.extend(verify_conversion(pack, out_pack, audits, conv_map))
-            visual_results = []
-            if visual:
-                try:
-                    from .visual import render_ab
-                except Exception as exc:
-                    warnings.append(f'视觉渲染不可用：{exc}')
-                    render_ab = None
-                if render_ab:
-                    for ref, c in converted:
-                        if _cancelled(cancel):
-                            raise ConversionError('已取消')
-                        try:
-                            out_info = parse_geometry(out_pack.read_json(out_pack.geo_path(c['new_model'])))
-                            tex = out_pack.texture_path(ref.texture_id) if ref.texture_id else None
-                            if not tex or not tex.exists():
-                                warnings.append(f'{ref.index_id}: 贴图缺失，跳过视觉')
-                                continue
-                            visual_results.extend(render_ab(
-                                c['source_info'], out_info, tex,
-                                output_dir / 'visual' / ref.index_id, size=400))
-                        except Exception as exc:
-                            warnings.append(f'{ref.index_id}: 视觉渲染失败 {exc}')
-            ok = all(ch.get('ok') for ch in checks) and bool(converted)
-            gun_rows = []
+def _zip_entry_checks(zip_path: Path, converted: list[tuple], checks: list[dict]):
+    """Verify final ZIP contains the exact staged/display bytes we intended."""
+    import zipfile
+
+    def digest_bytes(data):
+        return hashlib.sha256(data).hexdigest()
+
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            names = set(zf.namelist())
             for ref, c in converted:
-                a = next((x for x in audits if x['display_id'] == ref.display_id), {})
-                gun_rows.append(_gun_record(ref, a))
+                display_name, geo_name = c['display_rel'], c['new_geo_rel']
+                for name in (display_name, geo_name):
+                    checks.append({'name': f'output entry exists: {name}',
+                                   'ok': name in names,
+                                   'detail': '' if name in names else 'missing'})
+                if display_name in names:
+                    expected_display = dumps(c['display'], pretty=False)
+                    actual_display = zf.read(display_name)
+                    checks.append({'name': f'{ref.index_id}: display bytes preserved',
+                                   'ok': actual_display == expected_display,
+                                   'detail': '' if actual_display == expected_display else 'content hash mismatch'})
+                stage = Path(c.get('stage_geo', ''))
+                if geo_name in names and stage.is_file():
+                    expected_hash = _file_digest(stage)
+                    actual_hash = hashlib.sha256()
+                    with zf.open(geo_name) as stream:
+                        for chunk in iter(lambda: stream.read(1 << 20), b''):
+                            actual_hash.update(chunk)
+                    actual_hash = actual_hash.hexdigest()
+                    checks.append({'name': f'{ref.index_id}: staged geo bytes preserved',
+                                   'ok': actual_hash == expected_hash,
+                                   'detail': '' if actual_hash == expected_hash else 'content hash mismatch'})
+    except Exception as exc:
+        checks.append({'name': 'output changed entries readable', 'ok': False, 'detail': str(exc)})
+
+
+def _assert_destination_safe(source: Path, destination: Path, label: str, *, allow_source_parent=True):
+    """Reject writes into a directory source or over a ZIP source."""
+    source = Path(source).resolve()
+    destination = Path(destination).resolve()
+    if source.is_dir() and (destination == source or source in destination.parents):
+        raise ConversionError(f'{label}不能位于源枪包内部')
+    if source.is_file() and destination == source:
+        raise ConversionError(f'{label}不能覆盖源枪包')
+    if destination.exists() and destination.is_file() and source.exists():
+        try:
+            if destination.samefile(source):
+                raise ConversionError(f'{label}不能覆盖源枪包')
+        except OSError:
+            pass
+    return destination
+
+
+def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = None,
+                 strategy: str = 'safe', visual: bool = False,
+                 progress=None, cancel=None, *, workers=None,
+                 verify_mode: str = 'standard', full_audit: bool = False,
+                 only_bones=None, skip_bones=None, convert_special=False,
+                 reverse_winding=True, output_path: Path | None = None,
+                 report_dir: Path | None = None, visual_dir: Path | None = None,
+                 audit_cache=None, audit_source: Path | None = None,
+                 audit_signature=None) -> dict:
+    """Low-memory bulk conversion: fast audit, bounded workers, staged JSON.
+
+    Standard verification checks every generated mesh schema, UV range, bone
+    routing, protection and output ZIP CRC. Strict mode additionally extracts
+    and reruns full cube bake comparison plus untouched-file hashes.
+    """
+    if verify_mode not in ('none', 'standard', 'strict'):
+        raise ConversionError(f'unknown verify mode: {verify_mode!r}')
+    source = Path(source).resolve()
+    requested_output = Path(output_path).resolve() if output_path is not None else None
+    if requested_output is not None:
+        if requested_output.exists() and requested_output.is_dir():
+            raise ConversionError('输出 ZIP 路径是目录')
+        _assert_destination_safe(source, requested_output, '输出 ZIP')
+    output_dir = _assert_destination_safe(source, Path(output_dir), '输出目录')
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if report_dir is not None:
+        _assert_destination_safe(source, Path(report_dir), '报告目录')
+    if visual_dir is not None:
+        _assert_destination_safe(source, Path(visual_dir), '视觉目录')
+    started = time.perf_counter()
+    timing = {}
+    stage_root = None
+    try:
+        with MaterializedPack(source) as root:
+            pack = load_pack(root)
+            pack.geometry_cache_limit = 8
+            refs = [d for d in pack.displays if d.kind == 'gun']
+            wanted = set(gun_ids or [])
+            if wanted:
+                refs = [r for r in refs if any(_ref_matches(r, selector) for selector in wanted)]
+            if not refs:
+                raise ConversionError('没有匹配的枪械')
+            total = len(refs)
+            work_total = max(1, total * 2 + 3)
+            def audit_progress(message, current=0, _total=0):
+                _progress(progress, f'[审计] {message}', current, work_total)
+            audit_started = time.perf_counter()
+            cached = {}
+            if (audit_cache and not full_audit and audit_source is not None and
+                    Path(audit_source).resolve() == source and
+                    audit_signature is not None and audit_signature == _source_signature(source)):
+                cached = {a.get('display_id'): a for a in audit_cache
+                          if isinstance(a, dict) and a.get('audit_mode') == 'fast'
+                          and a.get('strategy') == strategy
+                          and a.get('skip_bones') == list(skip_bones or ())
+                          and bool(a.get('convert_special')) == bool(convert_special)}
+            if cached and all(ref.display_id in cached for ref in refs):
+                audits = [cached[ref.display_id] for ref in refs]
+                _progress(progress, f'[审计] 复用已有快速审计结果（{len(audits)} 把）', total, work_total)
+            else:
+                audits = _audit_refs(pack, refs, strategy, fast=not full_audit,
+                                     detail=full_audit, workers=workers,
+                                     progress=audit_progress, cancel=cancel,
+                                     only_bones=only_bones, skip_bones=skip_bones,
+                                     convert_special=convert_special)
+            timing['audit_seconds'] = round(time.perf_counter() - audit_started, 3)
+            warnings = list(pack.warnings)
+            candidates = []
+            for ref, audit in zip(refs, audits):
+                if audit.get('verdict') == 'BLOCKED':
+                    reason = audit.get('warnings') or ['BLOCKED']
+                    warnings.append(f'{ref.index_id}: {reason[0]}')
+                    continue
+                candidates.append((ref, audit))
+            if not candidates:
+                raise ConversionError('没有可转换枪械：' + ('；'.join(warnings) or '全部被跳过'))
+            # Emit readiness before any conversion/output work. This is both a
+            # user-visible log artifact and a recoverable audit checkpoint.
+            label_preview = candidates[0][0].index_id if len(candidates) == 1 else f'{len(candidates)}guns'
+            readiness_root = Path(report_dir).resolve() if report_dir else output_dir
+            readiness_root.mkdir(parents=True, exist_ok=True)
+            readiness = readiness_root / f'{source.stem}-{label_preview}-{strategy}-readiness.md'
+            readiness.write_text(render_markdown(audits, tool_version=VERSION), encoding='utf-8')
+            _progress(progress, f'[审计] 就绪报告已写入 {readiness.name}', total, work_total)
+
+            stage_root = Path(tempfile.mkdtemp(prefix='.tomesh-stage-', dir=str(output_dir)))
+            unique = {}
+            for ref, _audit in candidates:
+                unique.setdefault(ref.model_id, ref)
+            tasks = []
+            for index, (model_id, ref) in enumerate(unique.items()):
+                tasks.append({
+                    'key': model_id, 'display_id': ref.index_id,
+                    'source_geo': str(pack.geo_path(model_id)),
+                    'stage_geo': str(stage_root / f'{index:06d}.json'),
+                    'strategy': strategy, 'only_bones': only_bones,
+                    'skip_bones': skip_bones, 'convert_special': convert_special,
+                    'reverse_winding': reverse_winding,
+                })
+            def convert_progress(message, current=0, _total=0):
+                _progress(progress, f'[转换] {message}', total + current, work_total)
+            convert_started = time.perf_counter()
+            staged = convert_to_staging(tasks, workers=workers,
+                                        progress=convert_progress, cancel=cancel)
+            timing['convert_seconds'] = round(time.perf_counter() - convert_started, 3)
+            converted = []
+            conv_by_display = {}
+            failed_candidates = []
+            # Convert each unique model once, but require every selected READY
+            # display to have a successful staged result. Never silently emit a
+            # partial pack with an overall PASS.
+            for ref, audit in candidates:
+                result = staged.get(ref.model_id)
+                if not result:
+                    failed_candidates.append(ref.index_id)
+                    warnings.append(f'{ref.index_id}: 转换失败（worker 无输出）')
+                    continue
+                ns, path = ref.model_id.split(':', 1)
+                new_model = f'{ns}:{path}_mesh'
+                new_rel = Path('assets') / ns / 'geo_models' / (path + '_mesh.json')
+                display = copy.deepcopy(ref.display)
+                display['model'] = new_model
+                display['model_type'] = 'mesh'
+                c = {
+                    'display_rel': ref.display_path.relative_to(pack.root).as_posix(),
+                    'new_geo_rel': new_rel.as_posix(), 'old_model': ref.model_id,
+                    'new_model': new_model, 'display': display,
+                    'stage_geo': result['stage_geo'], 'stats': result['stats'],
+                    'source_bones': result.get('source_bones'),
+                    'geometry_checks': result.get('geometry_checks') or [],
+                    'normal_sign': result.get('normal_sign', 1),
+                }
+                converted.append((ref, c)); conv_by_display[ref.display_id] = c
+            if failed_candidates:
+                raise ConversionError('部分枪械转换失败，已拒绝写入不完整产物：' + ', '.join(failed_candidates))
+            if not converted:
+                raise ConversionError('没有可转换枪械：' + ('；'.join(warnings) or 'worker 全部失败'))
+
+            checks = [] if verify_mode == 'none' else verify_staged_conversion(pack, audits, conv_by_display)
+            if verify_mode == 'none':
+                warnings.append('已按 --no-verify 跳过转换后离线验证；仅转换 worker 的内部 schema 检查仍执行。')
+            label = converted[0][0].index_id if len(converted) == 1 else f'{len(converted)}guns'
+            out_zip = requested_output if requested_output is not None else output_dir / f'{source.stem}-{label}-{strategy}.zip'
+            _assert_destination_safe(source, out_zip, '输出 ZIP')
+            if out_zip.is_relative_to(pack.root):
+                raise ConversionError('输出 ZIP 不能位于源枪包内部')
+            out_zip.parent.mkdir(parents=True, exist_ok=True)
+            modified = {}
+            for ref, c in converted:
+                modified[c['display_rel']] = c['display']
+                modified[c['new_geo_rel']] = Path(c['stage_geo'])
+            _progress(progress, '[写包] 流式复制源资源并压缩 mesh', total * 2 + 1, work_total)
+            write_started = time.perf_counter()
+            write_pack(pack.root, out_zip, modified, compresslevel=6)
+            timing['write_zip_seconds'] = round(time.perf_counter() - write_started, 3)
+            if verify_mode != 'none':
+                checks.extend(verify_zip(out_zip, {}))
+                _zip_entry_checks(out_zip, converted, checks)
+
+            visual_results = []
+            verify_started = time.perf_counter()
+            # Standard/strict always read back the final ZIP. Explicit
+            # no-verify skips this phase unless visual output was requested.
+            if verify_mode != 'none' or visual:
+                message = ('[验证] 回读输出并检查结构/路由' if verify_mode != 'none'
+                           else '[验证] no-verify：仅为视觉输出回读')
+                _progress(progress, message, work_total - 1, work_total)
+                with MaterializedPack(out_zip) as out_root:
+                    out_pack = load_pack(out_root)
+                    if verify_mode != 'none':
+                        checks.extend(verify_conversion(
+                            pack, out_pack, audits, conv_by_display,
+                            strict=(verify_mode == 'strict')))
+                    if visual:
+                        try:
+                            from .visual import render_ab
+                        except Exception as exc:
+                            warnings.append(f'视觉渲染不可用：{exc}')
+                            render_ab = None
+                        if render_ab:
+                            for ref, c in converted:
+                                if _cancelled(cancel):
+                                    raise ConversionError('已取消')
+                                try:
+                                    source_info = pack.load_geometry_info(c['old_model'])
+                                    out_info = out_pack.load_geometry_info(c['new_model'])
+                                    tex = out_pack.texture_path(ref.texture_id) if ref.texture_id else None
+                                    if not tex or not tex.exists():
+                                        warnings.append(f'{ref.index_id}: 贴图缺失，跳过视觉')
+                                        continue
+                                    visual_results.extend(render_ab(
+                                        source_info, out_info, tex,
+                                        Path(visual_dir or (output_dir / 'visual')) / ref.index_id,
+                                        size=400))
+                                except Exception as exc:
+                                    warnings.append(f'{ref.index_id}: 视觉渲染失败 {exc}')
+            else:
+                _progress(progress, '[验证] 已按 no-verify 跳过输出回读', work_total - 1, work_total)
+            timing['verify_seconds'] = round(time.perf_counter() - verify_started, 3)
+
+            ok = (bool(converted) if verify_mode == 'none' else
+                  all(ch.get('ok') for ch in checks) and bool(converted))
+            gun_rows = [_gun_record(ref, next(a for a in audits if a.get('display_id') == ref.display_id))
+                        for ref, _c in converted]
+            elapsed = time.perf_counter() - started
             report = {
                 'tool': VERSION, 'source': str(source), 'strategy': strategy,
-                'output_zip': str(out_zip), 'sha256': digest(out_zip.read_bytes()),
-                'converted_guns': len(converted), 'guns': gun_rows,
-                'checks': checks, 'warnings': warnings, 'visual': visual_results,
-                'ok': ok,
+                'verify_mode': verify_mode, 'verification_skipped': verify_mode == 'none',
+                'audit_mode': 'full' if full_audit else 'fast',
+                'workers': effective_workers(workers, task_count=len(unique)),
+                'visual_requested': bool(visual), 'output_zip': str(out_zip),
+                'sha256': _file_digest(out_zip), 'converted_guns': len(converted),
+                'timings': timing,
+                'acceleration': {'backend': 'bounded CPU process pool',
+                                 'workers': effective_workers(workers, task_count=len(unique)),
+                                 'gpu': 'not used: JSON/zip/indexing workload is CPU and I/O bound'},
+                'guns': gun_rows, 'checks': checks, 'warnings': warnings,
+                'visual': visual_results, 'elapsed_seconds': round(elapsed, 3), 'ok': ok,
             }
-            report_json = output_dir / 'report.json'
-            write_json(report_json, report)
-            report_html = output_dir / 'report.html'
-            # Reuse the audits already computed above; a second full inspect
-            # would double the wait for a 25-gun pack.
+            _progress(progress, f'[完成] {len(converted)} 把枪，耗时 {elapsed:.1f}s', work_total, work_total)
+            report_root = Path(report_dir).resolve() if report_dir else output_dir
+            report_root.mkdir(parents=True, exist_ok=True)
+            report_json = report_root / 'report.json'; write_json(report_json, report)
+            report_html = report_root / 'report.html'
             inspection = {'namespace': pack.namespace,
-                          'guns': [_gun_record(ref, a) for ref, a in zip(refs, audits)]}
+                          'guns': [_gun_record(ref, audit) for ref, audit in zip(refs, audits)]}
+            # Readiness is deliberately emitted before the ZIP; this final
+            # compact report is also useful when a later write/verify fails.
             _write_html(report_html, report, inspection)
-            return {
-                'ok': ok, 'output_zip': str(out_zip),
-                'report_html': str(report_html), 'report_json': str(report_json),
-                'warnings': warnings, 'converted_guns': len(converted),
-                'checks': checks, 'visual': visual_results,
-            }
+            return {'ok': ok, 'output_zip': str(out_zip),
+                    'report_html': str(report_html), 'report_json': str(report_json),
+                    'readiness_report': str(readiness), 'warnings': warnings, 'converted_guns': len(converted),
+                    'checks': checks, 'visual': visual_results,
+                    'elapsed_seconds': round(elapsed, 3), 'timings': timing,
+                    'verify_mode': verify_mode, 'verification_skipped': verify_mode == 'none',
+                'audit_mode': 'full' if full_audit else 'fast',
+                    'readiness_report': str(readiness)}
+    finally:
+        if stage_root is not None:
+            shutil.rmtree(stage_root, ignore_errors=True)
