@@ -121,7 +121,10 @@ def sample_animation(animation, t):
         if rot is not None:
             item['rotation'] = rot
         if pos is not None:
-            item['position'] = [pos[0] / 16.0, pos[1] / 16.0, pos[2] / 16.0]
+            # Keep Bedrock animation positions in pixels here. visual.bone_local
+            # is the single place that converts them to model blocks, matching
+            # TaCZ ModelTranslateListener's /16 at application time.
+            item['position'] = pos
         if scale is not None:
             item['scale'] = scale
         if item:
