@@ -26,6 +26,7 @@ jobs:
             --report-dir build/reports --verify-dir build/reports
       - name: Build standalone zipapp
         run: |
+          mkdir -p dist
           rm -rf build/pyz && mkdir -p build/pyz
           cp -a tomesh build/pyz/
           find build/pyz -name __pycache__ -type d -exec rm -rf {} +
