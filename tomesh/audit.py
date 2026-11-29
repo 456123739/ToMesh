@@ -146,7 +146,7 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
         warnings.append(f'animation missing: {anim_path.relative_to(pack.root)}')
     if mixed['mixed']:
         warnings.append(f"{mixed['mixed']} bone(s) already contain both cubes and poly_mesh")
-    if any('existing-mesh' in r['flags'] for r in rows):
+    if any(b.get('poly_mesh') is not None for b in bones):
         warnings.append('existing poly_mesh data present; the converter merges it into the single per-bone mesh')
     if conv_error:
         warnings.append(f'conversion estimate failed: {conv_error}')
