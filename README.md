@@ -2,7 +2,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.4.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.4.1`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
