@@ -155,6 +155,22 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 - **68 READY**
 - **2 BLOCKED**：`minigun`、`spas_12`，原因是负 cube 尺寸（当前版本明确拒绝，未静默产出错误几何）。
 
+## 下载加速
+
+Release 的 `ToMesh.exe` 如果 GitHub 直连较慢，可使用第三方 gh-proxy 加速链接。把 GitHub 原链接直接拼在代理地址后面：
+
+```text
+https://v4.gh-proxy.org/https://github.com/456123739/ToMesh/releases/download/v0.4.1/ToMesh.exe
+```
+
+通用格式（以后版本只替换版本号）：
+
+```text
+https://v4.gh-proxy.org/https://github.com/456123739/ToMesh/releases/download/vX.Y.Z/ToMesh.exe
+```
+
+也可以使用 `https://gh-proxy.com/` 前缀。加速站是第三方服务，可用性不由 ToMesh 保证；下载后必须用 Release 页面或 `SHA256SUMS.txt` 核对 SHA-256，再运行。
+
 ## 验证链
 
 转换后默认执行 standard 离线检查，任一失败返回码 3；standard 会实际回读输出 ZIP，不把临时 staging 文件当成最终结果。完整逐字节/几何取证使用 `--verify-mode strict`：
