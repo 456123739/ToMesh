@@ -125,6 +125,16 @@ class LinuxTrashTests(unittest.TestCase):
             self.assertTrue(any((trash / 'info').iterdir()))
 
 
+@unittest.skipUnless(sys.platform == 'win32', 'Windows Recycle Bin implementation is Windows-only')
+class WindowsTrashTests(unittest.TestCase):
+    def test_recycle_bin_moves_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recycle-me.txt'
+            target.write_text('x', encoding='utf-8')
+            trash_path(target)
+            self.assertFalse(target.exists())
+
+
 class ServiceInstallTests(unittest.TestCase):
     def test_convert_trashes_source_and_old_originals(self):
         with tempfile.TemporaryDirectory() as tmp:
