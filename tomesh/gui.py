@@ -23,6 +23,8 @@ import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 import webbrowser
 
+from . import __version__ as VERSION
+
 
 STRATEGIES = {
     'safe（推荐）': 'safe',
@@ -36,10 +38,11 @@ STRATEGY_HELP = {
 }
 SUPPORTED_VERDICTS = frozenset({'READY', 'CAUTION'})
 COLORS = {
-    'background': '#F5F7FA', 'surface': '#FFFFFF', 'text': '#182230',
-    'muted': '#536174', 'border': '#D6DEE8', 'accent': '#1967D2',
-    'accent_active': '#1452AA', 'error': '#A82525', 'warning': '#8A5500',
-    'success': '#17633C',
+    'background': '#F7F9FC', 'surface': '#FFFFFF', 'text': '#111827',
+    'muted': '#6B7280', 'border': '#E5E7EB', 'accent': '#1E3A5F',
+    'accent_active': '#162C4A', 'primary': '#059669',
+    'primary_active': '#047857', 'error': '#DC2626', 'warning': '#B45309',
+    'success': '#047857',
 }
 
 
@@ -142,8 +145,13 @@ class ToMeshApp:
         self.strategy_var = tk.StringVar(value=next(iter(STRATEGIES)))
         self.strategy_help = tk.StringVar(value=STRATEGY_HELP['safe'])
         self.visual_var = tk.BooleanVar(value=False)
+        self.install_var = tk.BooleanVar(value=True)
+        self.trash_var = tk.BooleanVar(value=False)
+        self.advanced_var = tk.BooleanVar(value=False)
+        self.custom_mode = False
+        self.install_hint = tk.StringVar(value='')
         self.status_var = tk.StringVar(value='准备就绪')
-        self.result_var = tk.StringVar(value='输出为独立副本；不会覆盖源包，也不会自动替换或激活。')
+        self.result_var = tk.StringVar(value='转换成功后直接安装到 tacz；原枪包归档到 ToMesh-originals。')
         self._configure_window()
         self._build_widgets()
         root.protocol('WM_DELETE_WINDOW', self._close)
@@ -163,9 +171,10 @@ class ToMeshApp:
         self.root.title('ToMesh · 枪包转换')
         self.root.configure(background=COLORS['background'])
         width = min(1120, self.root.winfo_screenwidth() - 40)
-        height = min(820, self.root.winfo_screenheight() - 70)
-        self.root.geometry(f'{width}x{height}+20+20')
-        self.root.minsize(820, 600)
+        self.compact_height = min(620, self.root.winfo_screenheight() - 10)
+        self.full_height = min(820, self.root.winfo_screenheight() - 10)
+        self.root.geometry(f'{width}x{self.compact_height}+20+20')
+        self.root.minsize(900, 620)
         default_font = font.nametofont('TkDefaultFont')
         default_font.configure(size=10)
         family = default_font.actual('family')
@@ -176,69 +185,110 @@ class ToMeshApp:
         style.configure('.', font=default_font, foreground=COLORS['text'], background=COLORS['background'])
         style.configure('TFrame', background=COLORS['background'])
         style.configure('TLabel', background=COLORS['background'])
-        style.configure('Title.TLabel', font=(family, 22, 'bold'))
+        style.configure('Title.TLabel', font=(family, 24, 'bold'), foreground=COLORS['text'])
+        style.configure('Subtitle.TLabel', foreground=COLORS['muted'])
         style.configure('Muted.TLabel', foreground=COLORS['muted'])
+        style.configure('Status.TLabel', foreground=COLORS['text'], font=(family, 11, 'bold'))
         style.configure('TLabelframe', background=COLORS['background'], bordercolor=COLORS['border'])
-        style.configure('TLabelframe.Label', font=(family, 10, 'bold'))
+        style.configure('TLabelframe.Label', font=(family, 10, 'bold'), foreground=COLORS['text'])
         style.configure('TButton', padding=(12, 7))
-        style.configure('Accent.TButton', foreground='white', background=COLORS['accent'])
-        style.map('Accent.TButton', background=[('disabled', '#D6DEE8'), ('active', COLORS['accent_active'])],
-                  foreground=[('disabled', COLORS['muted']), ('!disabled', 'white')])
-        style.configure('Treeview', rowheight=29, fieldbackground=COLORS['surface'], background=COLORS['surface'])
+        style.configure('TCheckbutton', background=COLORS['background'], foreground=COLORS['text'])
+        style.map('TCheckbutton',
+                  foreground=[('disabled', COLORS['muted']), ('!disabled', COLORS['text'])],
+                  background=[('active', COLORS['background'])])
+        style.configure('TMenubutton', padding=(10, 6))
+        style.configure('Primary.TButton', foreground='white', background=COLORS['primary'],
+                        font=(family, 11, 'bold'), padding=(22, 10))
+        style.map('Primary.TButton',
+                  background=[('disabled', '#D1D5DB'), ('active', COLORS['primary_active'])],
+                  foreground=[('disabled', '#6B7280'), ('!disabled', 'white')])
+        style.configure('Link.TButton', foreground=COLORS['accent'], background=COLORS['background'],
+                        borderwidth=0, relief='flat', padding=(2, 2))
+        style.map('Link.TButton', foreground=[('active', COLORS['accent_active'])])
+        style.configure('Treeview', rowheight=28, fieldbackground=COLORS['surface'], background=COLORS['surface'])
         style.configure('Treeview.Heading', font=(family, 10, 'bold'), padding=(6, 7))
         style.map('Treeview', background=[('selected', '#DFECFF')], foreground=[('selected', COLORS['text'])])
         style.configure('TCombobox', fieldbackground=COLORS['surface'])
 
     def _build_widgets(self):
-        shell = ttk.Frame(self.root, padding=(20, 14))
+        shell = ttk.Frame(self.root, padding=(24, 12))
         shell.pack(fill='both', expand=True)
         shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(3, weight=3)
-        shell.rowconfigure(6, weight=1)
-        title = ttk.Frame(shell)
-        title.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+        shell.rowconfigure(5, weight=0, minsize=0)
+        shell.rowconfigure(8, weight=1, minsize=78)
+        self.shell = shell
+
+        header = ttk.Frame(shell)
+        header.grid(row=0, column=0, sticky='ew', pady=(0, 8))
+        title = ttk.Frame(header)
+        title.pack(side='left', fill='x', expand=True)
         ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
-        ttk.Label(title, text='TaCZ 枪包 → TML Mesh   ·   先审计，再转换', style='Muted.TLabel').pack(side='left', padx=18)
+        ttk.Label(title, text='TaCZ 枪包 → 可直接加载的 TML Mesh',
+                  style='Subtitle.TLabel').pack(side='left', padx=(14, 0), pady=(5, 0))
+        ttk.Label(header, text=f'v{VERSION}', style='Muted.TLabel').pack(side='right')
 
-        source_box = ttk.LabelFrame(shell, text='枪包来源', padding=10)
+        source_box = ttk.LabelFrame(shell, text='枪包', padding=(12, 9))
         source_box.grid(row=1, column=0, sticky='ew')
-        source_box.columnconfigure(0, weight=1)
-        ttk.Label(source_box, text=f'扫描目录：{self.base}', style='Muted.TLabel', wraplength=1000).grid(
-            row=0, column=0, columnspan=4, sticky='w', pady=(0, 6))
+        source_box.columnconfigure(1, weight=1)
+        ttk.Label(source_box, text='当前枪包').grid(row=0, column=0, sticky='w', padx=(0, 10))
         self.source_combo = ttk.Combobox(source_box, textvariable=self.source_var, state='readonly')
-        self.source_combo.grid(row=1, column=0, sticky='ew', padx=(0, 8))
+        self.source_combo.grid(row=0, column=1, sticky='ew', padx=(0, 10))
         self.source_combo.bind('<<ComboboxSelected>>', self._source_selected)
-        self.refresh_button = ttk.Button(source_box, text='刷新', command=self.refresh)
-        self.refresh_button.grid(row=1, column=1, padx=(0, 6))
-        self.zip_button = ttk.Button(source_box, text='选 ZIP…', command=self._choose_zip)
-        self.zip_button.grid(row=1, column=2, padx=(0, 6))
-        self.folder_button = ttk.Button(source_box, text='选文件夹…', command=self._choose_folder)
-        self.folder_button.grid(row=1, column=3)
-        ttk.Label(source_box, textvariable=self.source_info, wraplength=1000, style='Muted.TLabel').grid(
-            row=2, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        self.source_menu = ttk.Menubutton(source_box, text='选择枪包 ▾')
+        self.source_menu.grid(row=0, column=2, sticky='e')
+        menu = tk.Menu(self.source_menu, tearoff=False)
+        menu.add_command(label='选择 ZIP 文件…', command=self._choose_zip)
+        menu.add_command(label='选择枪包文件夹…', command=self._choose_folder)
+        menu.add_separator()
+        menu.add_command(label='刷新同目录枪包', command=self.refresh)
+        self.source_menu.configure(menu=menu)
+        ttk.Label(source_box, textvariable=self.source_info, style='Muted.TLabel',
+                  wraplength=1000).grid(row=1, column=0, columnspan=3, sticky='w', pady=(5, 0))
 
-        options = ttk.Frame(shell)
-        options.grid(row=2, column=0, sticky='ew', pady=10)
-        options.columnconfigure(1, weight=1)
-        ttk.Label(options, text='转换策略').grid(row=0, column=0, sticky='w', padx=(0, 8))
-        self.strategy_combo = ttk.Combobox(options, textvariable=self.strategy_var, values=list(STRATEGIES),
-                                           state='readonly', width=27)
+        install_box = ttk.LabelFrame(shell, text='安装', padding=(12, 8))
+        install_box.grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        install_box.columnconfigure(0, weight=1)
+        ttk.Label(install_box, text='转换成功后自动安装到 tacz，原枪包归档到 ToMesh-originals。',
+                  style='Muted.TLabel').grid(row=0, column=0, sticky='w')
+        self.trash_check = ttk.Checkbutton(
+            install_box, text='完成后把原枪包放入回收站', variable=self.trash_var)
+        self.trash_check.grid(row=0, column=1, sticky='e')
+        ttk.Label(install_box, textvariable=self.install_hint, style='Muted.TLabel',
+                  wraplength=1000).grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+
+        advanced_bar = ttk.Frame(shell)
+        advanced_bar.grid(row=3, column=0, sticky='ew', pady=(6, 0))
+        self.advanced_toggle = ttk.Checkbutton(
+            advanced_bar, text='更多设置', variable=self.advanced_var,
+            command=self._toggle_advanced)
+        self.advanced_toggle.pack(side='left')
+
+        self.advanced_frame = ttk.Frame(shell)
+        self.advanced_frame.grid(row=4, column=0, sticky='ew', pady=(4, 0))
+        self.advanced_frame.columnconfigure(1, weight=1)
+        ttk.Label(self.advanced_frame, text='转换策略').grid(row=0, column=0, sticky='w', padx=(0, 8))
+        self.strategy_combo = ttk.Combobox(self.advanced_frame, textvariable=self.strategy_var,
+                                           values=list(STRATEGIES), state='readonly', width=30)
         self.strategy_combo.grid(row=0, column=1, sticky='w')
         self.strategy_combo.bind('<<ComboboxSelected>>', self._strategy_changed)
-        self.visual_check = ttk.Checkbutton(options, text='生成离线视觉 A/B（较慢）', variable=self.visual_var)
+        self.visual_check = ttk.Checkbutton(
+            self.advanced_frame, text='生成离线视觉 A/B（较慢，仅辅助）', variable=self.visual_var)
         self.visual_check.grid(row=0, column=2, sticky='e')
-        ttk.Label(options, textvariable=self.strategy_help, style='Muted.TLabel', wraplength=1000).grid(
-            row=1, column=0, columnspan=3, sticky='w', pady=(5, 0))
+        ttk.Label(self.advanced_frame, textvariable=self.strategy_help, style='Muted.TLabel',
+                  wraplength=1000).grid(row=1, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        self.advanced_frame.grid_remove()
 
-        guns_box = ttk.LabelFrame(shell, text='审计与逐枪选择', padding=10)
-        guns_box.grid(row=3, column=0, sticky='nsew')
+        guns_box = ttk.LabelFrame(shell, text='枪械（自定义选择）', padding=(12, 8))
+        guns_box.grid(row=5, column=0, sticky='nsew', pady=(8, 0))
+        self.guns_box = guns_box
         guns_box.columnconfigure(0, weight=1)
-        guns_box.rowconfigure(1, weight=1)
-        ttk.Label(guns_box, textvariable=self.summary_var).grid(row=0, column=0, sticky='w', pady=(0, 7))
+        guns_box.rowconfigure(1, weight=1, minsize=105)
+        ttk.Label(guns_box, textvariable=self.summary_var).grid(row=0, column=0, sticky='w', pady=(0, 6))
         columns = ('check', 'name', 'id', 'cubes', 'bones', 'vertices', 'verdict', 'reason')
-        self.tree = ttk.Treeview(guns_box, columns=columns, show='headings', selectmode='browse', height=6)
+        self.tree = ttk.Treeview(guns_box, columns=columns, show='headings',
+                                 selectmode='browse', height=4)
         headings = ('选择', '枪械名称', '枪械 ID', 'Cube', '骨骼', 'Mesh 顶点', '判定', '原因 / 提醒')
-        widths = (48, 145, 160, 58, 52, 86, 88, 240)
+        widths = (48, 160, 170, 58, 52, 86, 88, 230)
         for key, heading, width in zip(columns, headings, widths):
             self.tree.heading(key, text=heading)
             self.tree.column(key, width=width, minwidth=40, stretch=key in ('name', 'id', 'reason'),
@@ -255,39 +305,47 @@ class ToMeshApp:
         self.tree.bind('<space>', self._tree_space)
         self.tree.bind('<<TreeviewSelect>>', self._show_gun_detail)
         controls = ttk.Frame(guns_box)
-        controls.grid(row=3, column=0, sticky='ew', pady=(6, 0))
-        self.supported_button = ttk.Button(controls, text='选择支持枪械', command=self._select_supported)
-        self.supported_button.pack(side='left')
-        self.clear_button = ttk.Button(controls, text='全不选', command=self._select_none)
-        self.clear_button.pack(side='left', padx=6)
-        ttk.Label(controls, text='BLOCKED 不参与转换；其他枪可继续。', style='Muted.TLabel').pack(side='left', padx=8)
-        ttk.Label(guns_box, textvariable=self.detail_var, style='Muted.TLabel', wraplength=1000).grid(
-            row=4, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        controls.grid(row=3, column=0, sticky='ew', pady=(4, 0))
+        self.select_toggle_button = ttk.Button(controls, text='全选支持',
+                                               command=self._toggle_all_supported,
+                                               style='Link.TButton')
+        self.select_toggle_button.pack(side='left')
+        ttk.Label(controls, text='点击行首或按空格切换选中；BLOCKED 不可转换。',
+                  style='Muted.TLabel').pack(side='left', padx=10)
+        ttk.Label(guns_box, textvariable=self.detail_var, style='Muted.TLabel',
+                  wraplength=1000).grid(row=4, column=0, columnspan=2, sticky='w', pady=(4, 0))
 
         actions = ttk.Frame(shell)
-        actions.grid(row=4, column=0, sticky='ew', pady=10)
-        self.audit_button = ttk.Button(actions, text='1. 审计枪包', command=self.audit)
-        self.audit_button.pack(side='left')
-        self.convert_button = ttk.Button(actions, text='2. 一键转换所选', style='Accent.TButton', command=self.convert)
-        self.convert_button.pack(side='left', padx=8)
+        actions.grid(row=6, column=0, sticky='ew', pady=(8, 2))
+        self.main_button = ttk.Button(actions, text='1. 审计枪包', style='Primary.TButton',
+                                      command=self.audit)
+        self.main_button.pack(side='left')
+        self.custom_button = ttk.Button(actions, text='只转换部分枪械…', command=self._start_custom,
+                                        style='Link.TButton')
+        self.custom_button.pack(side='left', padx=(12, 0))
+        self.custom_exit_button = ttk.Button(actions, text='改为整包转换', command=self._exit_custom,
+                                             style='Link.TButton')
         self.cancel_button = ttk.Button(actions, text='取消', command=self.cancel)
-        self.cancel_button.pack(side='left')
-        self.report_button = ttk.Button(actions, text='打开 HTML 报告', command=self._open_report)
+        self.result_actions = ttk.Frame(actions)
+        self.output_button = ttk.Button(self.result_actions, text='打开结果文件夹',
+                                        command=self._open_output, style='Link.TButton')
+        self.output_button.pack(side='right', padx=(12, 0))
+        self.report_button = ttk.Button(self.result_actions, text='查看报告',
+                                        command=self._open_report, style='Link.TButton')
         self.report_button.pack(side='right')
-        self.output_button = ttk.Button(actions, text='打开输出文件夹', command=self._open_output)
-        self.output_button.pack(side='right', padx=8)
 
         progress_box = ttk.Frame(shell)
-        progress_box.grid(row=5, column=0, sticky='ew')
+        progress_box.grid(row=7, column=0, sticky='ew', pady=(2, 0))
         progress_box.columnconfigure(0, weight=1)
         self.progressbar = ttk.Progressbar(progress_box, mode='determinate', maximum=100)
         self.progressbar.grid(row=0, column=0, sticky='ew')
-        ttk.Label(progress_box, textvariable=self.status_var).grid(row=1, column=0, sticky='w', pady=(4, 0))
-        ttk.Label(progress_box, textvariable=self.result_var, style='Muted.TLabel', wraplength=1000).grid(
-            row=2, column=0, sticky='w', pady=(3, 6))
+        self.status_label = ttk.Label(progress_box, textvariable=self.status_var, style='Status.TLabel')
+        self.status_label.grid(row=1, column=0, sticky='w', pady=(4, 0))
+        ttk.Label(progress_box, textvariable=self.result_var, style='Muted.TLabel',
+                  wraplength=1000).grid(row=2, column=0, sticky='w', pady=(2, 0))
 
-        log_box = ttk.LabelFrame(shell, text='运行日志', padding=6)
-        log_box.grid(row=6, column=0, sticky='nsew')
+        log_box = ttk.LabelFrame(shell, text='运行日志', padding=(10, 6))
+        log_box.grid(row=8, column=0, sticky='nsew', pady=(6, 0))
         self.log_text = tk.Text(log_box, height=3, wrap='word', state='disabled', relief='flat',
                                 background=COLORS['surface'], foreground=COLORS['muted'],
                                 font=font.nametofont('TkDefaultFont'))
@@ -295,7 +353,10 @@ class ToMeshApp:
         log_scroll = ttk.Scrollbar(log_box, orient='vertical', command=self.log_text.yview)
         log_scroll.pack(side='right', fill='y')
         self.log_text.configure(yscrollcommand=log_scroll.set)
+        self.guns_box.grid_remove()
+        self._install_changed()
         self._update_controls()
+        self._log('就绪：选择枪包后点击「一键转换并安装」。')
 
     def _record_phase(self, phase: str):
         self.phase = phase
@@ -353,18 +414,100 @@ class ToMeshApp:
         self._last_gui_log_message = raw
         self._append_log_widget(text)
 
+    def _install_changed(self):
+        self.install_var.set(True)
+        state = 'normal' if not self.busy and not self.closing else 'disabled'
+        self.trash_check.configure(state=state)
+        self.install_hint.set(f'安装目录：{self.base}   ·   原包归档：{self.base / "ToMesh-originals"}')
+
+    def _toggle_advanced(self):
+        if self.advanced_var.get():
+            self.advanced_frame.grid()
+            self.advanced_toggle.configure(text='收起高级设置')
+        else:
+            self.advanced_frame.grid_remove()
+            self.advanced_toggle.configure(text='高级设置')
+
+    def _set_window_height(self, height: int):
+        self.root.update_idletasks()
+        width = max(self.root.winfo_width(), 900)
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        self.root.geometry(f'{width}x{height}+{x}+{y}')
+
+    def _start_custom(self):
+        if self.busy or not self.source:
+            return
+        self.custom_mode = True
+        self._set_window_height(self.full_height)
+        self.guns_box.grid()
+        self.shell.rowconfigure(5, weight=3, minsize=232)
+        if not self.custom_exit_button.winfo_manager():
+            self.custom_exit_button.pack(side='left', padx=(8, 0))
+        if self.custom_button.winfo_manager():
+            self.custom_button.pack_forget()
+        self._update_controls()
+        if not (self.inspection is not None and self.audited_strategy == self.strategy):
+            self.audit()
+        else:
+            self._selection_summary()
+
+    def _exit_custom(self):
+        if self.busy:
+            return
+        self.custom_mode = False
+        self._set_window_height(self.compact_height)
+        self.guns_box.grid_remove()
+        self.shell.rowconfigure(5, weight=0, minsize=0)
+        if self.custom_exit_button.winfo_manager():
+            self.custom_exit_button.pack_forget()
+        if not self.custom_button.winfo_manager():
+            self.custom_button.pack(side='left', padx=(12, 0))
+        self._update_controls()
+
+    def _toggle_all_supported(self):
+        supported = {iid for iid, gun in self.guns.items() if gun_is_supported(gun)}
+        if supported and all(iid in self.checked for iid in supported):
+            self._select_none()
+        else:
+            self._select_supported()
+
     def _update_controls(self):
         idle = not self.busy and not self.closing
         self.source_combo.configure(state='readonly' if idle else 'disabled')
+        self.source_menu.configure(state='normal' if idle else 'disabled')
         self.strategy_combo.configure(state='readonly' if idle else 'disabled')
-        for widget in (self.refresh_button, self.zip_button, self.folder_button, self.visual_check):
+        for widget in (self.visual_check, self.advanced_toggle):
             widget.configure(state='normal' if idle else 'disabled')
-        self.audit_button.configure(state='normal' if idle and self.source else 'disabled')
+        self.trash_check.configure(state='normal' if idle else 'disabled')
         valid_audit = self.inspection is not None and self.audited_strategy == self.strategy
-        self.convert_button.configure(state='normal' if idle and valid_audit and self.checked else 'disabled')
-        for widget in (self.supported_button, self.clear_button):
-            widget.configure(state='normal' if idle and valid_audit else 'disabled')
+        if self.busy:
+            self.main_button.configure(state='disabled')
+        elif not self.source:
+            self.main_button.configure(text='先选择枪包', command=self.convert, state='disabled')
+        elif not self.custom_mode:
+            self.main_button.configure(text='一键转换并安装', command=self.convert, state='normal')
+        elif not valid_audit:
+            self.main_button.configure(text='准备枪械列表…', command=self.convert, state='disabled')
+        elif not self.checked:
+            self.main_button.configure(text='请选择枪械', command=self.convert, state='disabled')
+        else:
+            self.main_button.configure(text='转换所选', command=self.convert, state='normal')
+        self.custom_button.configure(
+            state='normal' if idle and self.source and not self.custom_mode else 'disabled')
+        self.custom_exit_button.configure(
+            state='normal' if idle and self.custom_mode else 'disabled')
+        self.select_toggle_button.configure(
+            state='normal' if idle and valid_audit and self.custom_mode else 'disabled')
+        if self.busy and not self.cancel_button.winfo_manager():
+            self.cancel_button.pack(side='left', padx=(8, 0))
+        elif not self.busy and self.cancel_button.winfo_manager():
+            self.cancel_button.pack_forget()
         self.cancel_button.configure(state='normal' if self.busy and not self.cancel_event.is_set() else 'disabled')
+        has_result = bool(self.result and not self.busy)
+        if has_result and not self.result_actions.winfo_manager():
+            self.result_actions.pack(side='right')
+        elif not has_result and self.result_actions.winfo_manager():
+            self.result_actions.pack_forget()
         self.output_button.configure(state='normal' if self.output_dir and not self.busy else 'disabled')
         has_report = self.result and self.result.get('report_html')
         self.report_button.configure(state='normal' if has_report and not self.busy else 'disabled')
@@ -376,8 +519,9 @@ class ToMeshApp:
         self.cancel_event = threading.Event()
         self._task_name, self._task_handler = name, handler
         self._record_phase(name)
-        self.status_var.set({'scanning': '正在扫描枪包…', 'inspecting': '正在逐枪审计…',
-                             'converting': '正在转换并验证…'}[name])
+        self.status_var.set({'scanning': '正在扫描枪包…', 'inspecting': '正在准备枪械列表…',
+                             'converting': '正在转换、验证并安装…'}[name])
+        self.status_label.configure(foreground=COLORS['text'])
         self.progressbar.configure(mode='indeterminate')
         self.progressbar.start(12)
         self._update_controls()
@@ -429,7 +573,7 @@ class ToMeshApp:
                     # Preserve access to reports if cancellation raced with completion.
                     if self._task_name == 'converting' and isinstance(payload, dict):
                         self.result = payload
-                        self._log('取消请求发出后任务已结束；若产物已写出，请查看报告，不会自动激活。')
+                        self._log('取消请求发出后任务已结束；请查看日志确认最终安装/归档状态。')
                     self._cancelled('任务已停止。')
                 else:
                     try:
@@ -489,13 +633,16 @@ class ToMeshApp:
                 preferred = paths[0]
         self.initial_sources = []
         self._set_source(preferred)
-        self.status_var.set('请选择策略并审计枪包')
+        self.status_var.set('枪包已就绪，点击「一键转换并安装」')
         if self.smoke_dir:
             self._smoke_before = _fingerprint(preferred)
             self._smoke_evidence['discovered_sources'] = [str(p) for p in paths]
             self._smoke_evidence['scanned'] = self._snapshot()
             self.visual_var.set(False)
-            self.root.after(250, self.audit_button.invoke)
+            self.install_var.set(True)
+            self.trash_var.set(False)
+            self._install_changed()
+            self.root.after(250, self._smoke_start_custom)
 
     def _set_source(self, path: Path):
         self.source = path
@@ -537,7 +684,7 @@ class ToMeshApp:
         self.guns.clear()
         self.checked.clear()
         self.tree.delete(*self.tree.get_children())
-        self.summary_var.set('尚未审计。先选择枪包，再点击「1. 审计枪包」。')
+        self.summary_var.set('自定义选择：点击「自定义枪械…」审计后勾选。')
         self.detail_var.set('点击一行查看完整原因；点击选择列或按空格切换。')
 
     def _strategy_changed(self, _event=None):
@@ -580,10 +727,8 @@ class ToMeshApp:
         if self.smoke_dir:
             self._smoke_evidence['inspection'] = result
             self._smoke_evidence['inspected'] = self._snapshot()
-            if not self.checked:
-                self._finish_smoke(False, '审计没有可转换枪械。')
-                return
-            self.root.after(300, self._smoke_after_inspect)
+            if self.custom_mode:
+                self.root.after(250, self._smoke_after_inspect)
 
     def _gun_values(self, iid):
         gun = self.guns[iid]
@@ -597,8 +742,13 @@ class ToMeshApp:
 
     def _selection_summary(self):
         counts = Counter(str(g.get('verdict', 'UNKNOWN')).upper() for g in self.guns.values())
-        self.summary_var.set(f'枪械 {len(self.guns)}   |   READY {counts["READY"]}   |   CAUTION {counts["CAUTION"]}'
-                             f'   |   BLOCKED {counts["BLOCKED"]}   |   已选择 {len(self.checked)}')
+        self.summary_var.set(f'{len(self.guns)} 把枪   ·   {counts["READY"] + counts["CAUTION"]} 可转换'
+                             f'   ·   {counts["BLOCKED"]} 需处理   ·   已选 {len(self.checked)}')
+        supported = {iid for iid, gun in self.guns.items() if gun_is_supported(gun)}
+        if supported and all(iid in self.checked for iid in supported):
+            self.select_toggle_button.configure(text='全不选')
+        else:
+            self.select_toggle_button.configure(text='全选支持')
         self._update_controls()
 
     def _toggle_gun(self, iid):
@@ -606,7 +756,7 @@ class ToMeshApp:
             return
         gun = self.guns[iid]
         if not gun_is_supported(gun):
-            self.detail_var.set(f'不可选择：{gun.get("reason") or gun.get("verdict", "UNKNOWN")}')
+            self.detail_var.set(('不可选择：' + str(gun.get("reason") or gun.get("verdict", "UNKNOWN")))[:180])
             return
         if iid in self.checked:
             self.checked.remove(iid)
@@ -651,15 +801,28 @@ class ToMeshApp:
         return list(dict.fromkeys(str(gun['id']) for iid, gun in self.guns.items() if iid in self.checked))
 
     def convert(self):
-        if self.busy or not self.source or not self.inspection or not self.checked:
+        if self.busy or not self.source:
             return
-        if self.audited_strategy != self.strategy:
-            return
+        if self.custom_mode:
+            if not self.inspection or not self.checked or self.audited_strategy != self.strategy:
+                return
+            ids = self.selected_gun_ids()
+        else:
+            ids = None
         if self.strategy == 'all' and not self.smoke_dir:
             if not messagebox.askyesno('确认激进策略', STRATEGY_HELP['all'] + '\n\n确认继续？', parent=self.root, default='no'):
                 return
-        source, strategy, ids = self.source, self.strategy, self.selected_gun_ids()
+        source, strategy = self.source, self.strategy
         visual = self.visual_var.get()
+        install = True
+        trash = bool(self.trash_var.get())
+        if trash and not self.smoke_dir:
+            if not messagebox.askyesno(
+                    '删除原枪包',
+                    '转换并验证成功后，当前原枪包以及 ToMesh-originals 中已有的全部原枪包\n'
+                    '都会移入系统回收站。\n\n如果回收站不可用，会改为归档保留。确认继续？',
+                    parent=self.root, default='no'):
+                return
         self.result = None
         try:
             self.output_dir = make_output_directory(self.base, source)
@@ -667,15 +830,21 @@ class ToMeshApp:
             self._fail(str(exc), traceback.format_exc())
             return
         output_dir = self.output_dir
-        self.result_var.set(f'独立输出目录：{output_dir}')
-        self._log(f'转换 {len(ids)} 把枪 → {output_dir}；源包保持不变。')
+        self.result_var.set(f'工作目录：{output_dir}')
+        action = '安装到 tacz，原枪包移入回收站' if trash else ('安装到 tacz，原枪包归档' if install else '仅生成独立输出')
+        scope = f'{len(ids)} 把所选枪' if ids is not None else '整包全部可转换枪械'
+        self._log(f'转换 {scope} → {output_dir}；{action}。')
         def convert(progress, cancel):
             from .service import convert_pack
             return convert_pack(source, output_dir, gun_ids=ids, strategy=strategy, visual=visual,
                                 progress=progress, cancel=cancel,
-                                audit_cache=(self.inspection or {}).get('audits'),
-                                audit_source=(self.inspection or {}).get('source'),
-                                audit_signature=(self.inspection or {}).get('source_signature'))
+                                audit_cache=((self.inspection or {}).get('audits') if self.custom_mode else None),
+                                audit_source=((self.inspection or {}).get('source') if self.custom_mode else None),
+                                audit_signature=((self.inspection or {}).get('source_signature') if self.custom_mode else None),
+                                install_to=(self.base if install else None),
+                                archive_dir=(self.base / 'ToMesh-originals' if install else None),
+                                trash_original=trash,
+                                trash_archived=trash)
         self._start_task('converting', convert, self._converted)
 
     def _converted(self, result):
@@ -687,11 +856,29 @@ class ToMeshApp:
         self._record_phase('converted' if result.get('ok') else 'conversion_failed')
         if result.get('ok'):
             self.progressbar.configure(value=100)
-            self.status_var.set(f'完成：已转换 {result.get("converted_guns", 0)} 把枪。源包未替换，产物未激活。')
-            self.result_var.set(f'输出：{result.get("output_zip") or self.output_dir}   ·   请查看报告后手动测试。')
+            installation = result.get('installation') or {}
+            if installation:
+                action = {'archived': '原枪包已归档到 ToMesh-originals',
+                          'trashed': '原枪包已移入回收站',
+                          'archived_fallback': '回收站不可用，原枪包已改为归档'}.get(
+                              installation.get('original_action'), '原枪包已处理')
+                self.status_var.set(f'完成：已转换 {result.get("converted_guns", 0)} 把枪并安装到 tacz。{action}。')
+                self.status_label.configure(foreground=COLORS['success'])
+                installed = installation.get('installed_zip', '')
+                self.result_var.set(f'已安装：{installed}   ·   现在可直接启动游戏测试。')
+                self.source_info.set(f'已安装：{installed}   ·   {action}')
+                self.candidates = [p for p in self.candidates if p != self.source]
+                self.source_combo.configure(values=[str(p) for p in self.candidates])
+                self.source = None
+                self.source_var.set('')
+                self._update_controls()
+            else:
+                self.status_var.set(f'完成：已转换 {result.get("converted_guns", 0)} 把枪。')
+                self.result_var.set(f'输出：{result.get("output_zip") or self.output_dir}   ·   请查看报告。')
             self._log(self.status_var.get(), force=True)
         else:
             self.status_var.set('转换或验证未通过；请查看日志与 HTML 报告。')
+            self.status_label.configure(foreground=COLORS['error'])
             self._log(self.status_var.get(), force=True)
             if not self.smoke_dir:
                 messagebox.showerror('转换未通过', self.status_var.get(), parent=self.root)
@@ -704,12 +891,13 @@ class ToMeshApp:
         if self.busy:
             self.cancel_event.set()
             self.status_var.set('正在取消，等待当前安全步骤完成…')
-            self._log('请求取消；不强杀写文件线程，源包不会被修改。')
+            self._log('请求取消；不强杀写文件线程。若已进入安装阶段，会等待安装安全完成并在日志中说明。')
             self._update_controls()
 
     def _cancelled(self, message):
         self._record_phase('cancelled')
-        self.status_var.set('已取消。已有部分报告可在输出文件夹查看；源包未替换。')
+        self.status_var.set('已取消。请查看输出目录报告和日志，确认是否已完成安装或源包仍保留。')
+        self.status_label.configure(foreground=COLORS['warning'])
         self._log(message, force=True)
         self._flush_pending_log()
         self._persist_log()
@@ -719,6 +907,7 @@ class ToMeshApp:
     def _fail(self, message, trace=''):
         self._record_phase('error')
         self.status_var.set('操作失败；请查看运行日志。')
+        self.status_label.configure(foreground=COLORS['error'])
         self._log(message, force=True)
         if trace:
             self._log(trace, force=True)
@@ -743,15 +932,20 @@ class ToMeshApp:
                 pass  # A read-only destination must not cause recursive UI errors.
 
     def _open_output(self):
-        if not self.output_dir:
+        target = None
+        if self.result and self.result.get('installation'):
+            target = Path(self.result['installation']['installed_zip']).parent
+        elif self.output_dir:
+            target = self.output_dir
+        if not target:
             return
         try:
             if sys.platform == 'win32':
-                os.startfile(str(self.output_dir))
+                os.startfile(str(target))
             elif sys.platform == 'darwin':
-                subprocess.Popen(['open', str(self.output_dir)])
+                subprocess.Popen(['open', str(target)])
             else:
-                subprocess.Popen(['xdg-open', str(self.output_dir)])
+                subprocess.Popen(['xdg-open', str(target)])
         except OSError as exc:
             messagebox.showerror('无法打开文件夹', str(exc), parent=self.root)
 
@@ -789,14 +983,18 @@ class ToMeshApp:
             'tk_patchlevel': str(self.root.tk.call('info', 'patchlevel')),
             'scan_root': str(self.base), 'source': str(self.source) if self.source else None,
             'strategy': self.strategy, 'visual': self.visual_var.get(),
+            'install': self.install_var.get(), 'trash_original': self.trash_var.get(),
             'summary': self.summary_var.get(), 'status': self.status_var.get(),
             'selected_gun_ids': self.selected_gun_ids(),
             'tree_rows': [{'iid': iid, 'values': list(self.tree.item(iid, 'values')), 'checked': iid in self.checked}
                           for iid in self.tree.get_children()],
             'buttons': {name: str(widget.cget('state')) for name, widget in
-                        [('audit', self.audit_button), ('convert', self.convert_button),
-                         ('cancel', self.cancel_button), ('open_output', self.output_button),
-                         ('open_report', self.report_button)]},
+                        [('main', self.main_button), ('cancel', self.cancel_button),
+                         ('open_output', self.output_button), ('open_report', self.report_button)]},
+            'checkboxes': {'trash': str(self.trash_check.cget('state')),
+                           'advanced': str(self.advanced_toggle.cget('state'))},
+            'widget_sizes': {'tree': [self.tree.winfo_width(), self.tree.winfo_height()],
+                             'log': [self.log_text.winfo_width(), self.log_text.winfo_height()]},
             'heartbeat_count': self.heartbeats, 'busy_heartbeat_count': self.busy_heartbeats,
             'max_heartbeat_gap_seconds': round(self.max_heartbeat_gap, 3),
         }
@@ -818,13 +1016,28 @@ class ToMeshApp:
         image.save(self.smoke_dir / filename)
         return {'file': filename, 'size': list(image.size), 'bbox': list(bbox), 'backend': 'Pillow.ImageGrab'}
 
+    def _smoke_start_custom(self):
+        try:
+            self.custom_button.invoke()
+        except Exception as exc:
+            self._finish_smoke(False, str(exc))
+
+    def _smoke_start_default_convert(self):
+        try:
+            if self.custom_mode or not self.main_button.winfo_manager():
+                raise AssertionError('默认整包转换入口不可用。')
+            self._smoke_evidence['whole_pack_default'] = True
+            self.main_button.invoke()
+        except Exception as exc:
+            self._finish_smoke(False, str(exc))
+
     def _smoke_after_inspect(self):
         try:
             # Exercise actual selection widgets, not a shadow model.
-            self.clear_button.invoke()
-            if self.checked or str(self.convert_button.cget('state')) != 'disabled':
+            self.select_toggle_button.invoke()
+            if self.checked or str(self.main_button.cget('state')) != 'disabled':
                 raise AssertionError('全不选后转换按钮未禁用。')
-            self.supported_button.invoke()
+            self.select_toggle_button.invoke()
             expected = {iid for iid, gun in self.guns.items() if gun_is_supported(gun)}
             if self.checked != expected or not expected:
                 raise AssertionError('支持枪械默认选择不正确。')
@@ -835,7 +1048,8 @@ class ToMeshApp:
                         raise AssertionError('BLOCKED 枪械被勾选。')
             self._smoke_evidence['audit_screenshot'] = self._capture('gui-audited.png')
             self._smoke_evidence['selection_checked'] = True
-            self.convert_button.invoke()
+            self._exit_custom()
+            self.root.after(300, self._smoke_start_default_convert)
         except Exception as exc:
             self._finish_smoke(False, str(exc))
 
@@ -844,18 +1058,32 @@ class ToMeshApp:
             result = self.result or {}
             if not result.get('ok') or int(result.get('converted_guns', 0)) < 1:
                 raise AssertionError('服务转换或验证失败。')
-            for key in ('output_zip', 'report_html', 'report_json'):
+            for key in ('report_html', 'report_json'):
                 if not result.get(key):
                     raise AssertionError(f'服务没有返回 {key}')
                 path = Path(result[key]).resolve()
                 if not path.is_file() or path.stat().st_size == 0:
-                    raise AssertionError(f'缺失产物：{path}')
+                    raise AssertionError(f'缺失报告：{path}')
                 if not self.output_dir or self.output_dir.resolve() not in path.parents:
-                    raise AssertionError(f'产物不在本次隔离输出目录中：{path}')
-            if _fingerprint(self.source) != self._smoke_before:
-                raise AssertionError('源枪包内容发生改变。')
-            self._smoke_evidence['source_unchanged'] = True
-            self._smoke_evidence['source_sha256'] = self._smoke_before
+                    raise AssertionError(f'报告不在本次隔离工作目录中：{path}')
+            installation = result.get('installation') or {}
+            if not installation:
+                raise AssertionError('冒烟测试未验证安装到 tacz 的行为。')
+            installed = Path(installation['installed_zip']).resolve()
+            if not installed.is_file() or installed.parent != self.base.resolve():
+                raise AssertionError(f'安装包不在 tacz 根目录：{installed}')
+            if Path(installation['source']).exists():
+                raise AssertionError('原枪包仍留在 tacz 根目录，未被归档。')
+            backup = installation.get('original_backup')
+            if backup:
+                backup_hashes = set(_fingerprint(Path(backup)).values())
+                if backup_hashes != set(self._smoke_before.values()):
+                    raise AssertionError('归档后的原枪包内容与转换前不一致。')
+                self._smoke_evidence['source_archived'] = True
+                self._smoke_evidence['source_sha256'] = self._smoke_before
+                self._smoke_evidence['original_backup'] = backup
+            else:
+                self._smoke_evidence['source_trashed'] = True
             self._finish_smoke(True)
         except Exception as exc:
             self._finish_smoke(False, str(exc))

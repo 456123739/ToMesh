@@ -15,13 +15,14 @@ import time
 from pathlib import Path
 
 from .audit import audit_gun, blocked_audit, render_markdown
+from .install import install_converted_pack
 from .jsonio import ConversionError, digest, dumps, loads, write_json
 from .model import (MaterializedPack, convert_geometry, load_pack,
                     parse_geometry, validate_conversion_ref, write_pack)
 from .parallel import audit_to_results, convert_to_staging, effective_workers
 from .verify import verify_conversion, verify_staged_conversion, verify_zip
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 
 
 def _progress(progress, message, current=0, total=0):
@@ -47,6 +48,8 @@ def scan_candidates(base: Path) -> list[Path]:
         if p.name == 'ToMesh-output':
             continue
         if p.is_file() and p.suffix.lower() == '.zip':
+            if p.stem.lower().endswith('-mesh'):
+                continue  # already converted output; never audit it as a source
             found.append(p)
         elif p.is_dir() and (p / 'gunpack.meta.json').is_file():
             found.append(p)
@@ -275,6 +278,24 @@ def _write_html(path: Path, result: dict, inspection: dict):
                           f'MAE {float(v.get("mae", 0)):.5f} · 差异 {float(v.get("mismatch_fraction", 0))*100:.2f}%'
                           f'</figcaption></figure>')
     warnings = ''.join(f'<li>{esc(w)}</li>' for w in result.get('warnings', []))
+    installation = result.get('installation') or {}
+    if installation:
+        action = installation.get('original_action')
+        action_text = {'archived': '原枪包已移入 ToMesh-originals',
+                       'trashed': '原枪包已移入回收站',
+                       'archived_fallback': '回收站失败，原枪包已改为归档'}.get(action, action or '')
+        old_count = len(installation.get('trashed_old_originals') or [])
+        install_html = (f'<div class="card"><h2>安装结果</h2>'
+                        f'已安装：<code>{esc(installation.get("installed_zip", ""))}</code><br>'
+                        f'{esc(action_text)}'
+                        + (f'<br>旧原枪包移入回收站：{old_count} 个' if old_count else '')
+                        + f'<br>原枪包备份目录：<code>{esc(installation.get("originals_dir", ""))}</code></div>')
+        source_note = '转换包已安装到 tacz；原枪包已按设置归档或回收。'
+    else:
+        install_html = ''
+        source_note = '源包未被修改；输出位于独立目录。'
+    if result.get('installation_error'):
+        source_note = '安装失败，源枪包已保留；转换包仍在独立输出目录。'
     path.write_text(f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <title>ToMesh 转换报告</title>
 <style>
@@ -288,9 +309,10 @@ code{{background:#eef2f7;padding:1px 5px;border-radius:4px}} .ok{{color:#17633c}
 </style>
 <h1>ToMesh 转换报告</h1>
 <div class="sub">源包 <code>{esc(result.get('source', ''))}</code> · 策略 <code>{esc(result.get('strategy', ''))}</code> · 输出 <code>{esc(result.get('output_zip', ''))}</code></div>
-<div class="card"><b>源包未被修改。</b> 输出位于独立目录，不会自动替换原枪包，也不会自动激活。<br>
+<div class="card"><b>{esc(source_note)}</b><br>
 命名空间：<code>{esc(inspection.get('namespace', ''))}</code> · 枪械：{len(inspection.get('guns', []))} · 已转换：{result.get('converted_guns', 0)}<br>
 结构/几何检查：{sum(1 for c in result.get('checks', []) if c.get('ok'))} 通过 / {sum(1 for c in result.get('checks', []) if not c.get('ok'))} 失败</div>
+{install_html}
 <div class="card"><h2>逐枪结果</h2><table><thead><tr><th>ID</th><th>名称</th><th>Cube</th><th>骨骼</th><th>Mesh 顶点</th><th>判定</th><th>原因/说明</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <div class="card"><h2>警告</h2><ul>{warnings or '<li>无</li>'}</ul></div>
 <div class="card"><h2>结构 / 几何检查</h2><table><thead><tr><th>检查</th><th>结果</th></tr></thead><tbody>{''.join(checks)}</tbody></table></div>
@@ -361,7 +383,9 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                  reverse_winding=True, output_path: Path | None = None,
                  report_dir: Path | None = None, visual_dir: Path | None = None,
                  audit_cache=None, audit_source: Path | None = None,
-                 audit_signature=None) -> dict:
+                 audit_signature=None, install_to: Path | None = None,
+                 archive_dir: Path | None = None, trash_original: bool = False,
+                 trash_archived: bool = False) -> dict:
     """Low-memory bulk conversion: fast audit, bounded workers, staged JSON.
 
     Standard verification checks every generated mesh schema, UV range, bone
@@ -382,6 +406,10 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
         _assert_destination_safe(source, Path(report_dir), '报告目录')
     if visual_dir is not None:
         _assert_destination_safe(source, Path(visual_dir), '视觉目录')
+    if install_to is not None:
+        _assert_destination_safe(source, Path(install_to), '安装目录')
+        if not Path(install_to).is_dir():
+            raise ConversionError(f'安装目录不存在: {install_to}')
     started = time.perf_counter()
     timing = {}
     stage_root = None
@@ -562,6 +590,26 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
 
             ok = (bool(converted) if verify_mode == 'none' else
                   all(ch.get('ok') for ch in checks) and bool(converted))
+            installation = None
+            installation_error = None
+            if _cancelled(cancel):
+                raise ConversionError('已取消（安装前）')
+            if install_to is not None and ok:
+                _progress(progress, '[安装] 正在把转换包放入 tacz 并处理原枪包', work_total, work_total)
+                try:
+                    installation = install_converted_pack(
+                        source, out_zip, Path(install_to),
+                        originals_dir=Path(archive_dir) if archive_dir else None,
+                        trash_original=trash_original,
+                        trash_archived=trash_archived,
+                    )
+                    out_zip = Path(installation['installed_zip'])
+                    warnings.extend(installation.get('warnings') or [])
+                    _progress(progress, f"[安装] 已放入 {out_zip.name}；原枪包{('已移入回收站' if installation['original_action'] == 'trashed' else '已归档')}", work_total, work_total)
+                except Exception as exc:
+                    ok = False
+                    installation_error = str(exc)
+                    warnings.append(f'安装失败：{exc}')
             gun_rows = [_gun_record(ref, next(a for a in audits if a.get('display_id') == ref.display_id))
                         for ref, _c in converted]
             elapsed = time.perf_counter() - started
@@ -578,6 +626,7 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                                  'gpu': 'not used: JSON/zip/indexing workload is CPU and I/O bound'},
                 'guns': gun_rows, 'checks': checks, 'warnings': warnings,
                 'visual': visual_results, 'elapsed_seconds': round(elapsed, 3), 'ok': ok,
+                'installation': installation, 'installation_error': installation_error,
             }
             _progress(progress, f'[完成] {len(converted)} 把枪，耗时 {elapsed:.1f}s', work_total, work_total)
             report_root = Path(report_dir).resolve() if report_dir else output_dir
@@ -595,8 +644,8 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                     'checks': checks, 'visual': visual_results,
                     'elapsed_seconds': round(elapsed, 3), 'timings': timing,
                     'verify_mode': verify_mode, 'verification_skipped': verify_mode == 'none',
-                'audit_mode': 'full' if full_audit else 'fast',
-                    'readiness_report': str(readiness)}
+                    'audit_mode': 'full' if full_audit else 'fast',
+                    'installation': installation, 'installation_error': installation_error}
     finally:
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)

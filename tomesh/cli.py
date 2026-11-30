@@ -16,7 +16,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
                     parse_geometry, validate_conversion_ref, write_pack)
 from .verify import verify_conversion, verify_zip
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 TARGET = 'TML 0.1.8 (a3faaaf, TaCZ 1.1.x) / TML 0.2.1-hotfix (507adf5, TaCZ 1.2.0)'
 
 
@@ -123,8 +123,17 @@ def cmd_convert(args):
     if args.dry_run:
         # Keep dry-run strictly report-only and avoid constructing any output.
         return cmd_audit(args)
+    if args.trash_original and args.no_verify:
+        raise ConversionError('--trash-original 需要验证；不能与 --no-verify 同时使用')
     out_path = Path(args.out).resolve() if args.out else None
     output_dir = out_path.parent if out_path else (Path.cwd() / 'dist')
+    install_dir = None
+    if args.install or args.install_dir or args.trash_original:
+        install_dir = Path(args.install_dir).resolve() if args.install_dir else Path(args.pack).resolve().parent
+        if not install_dir.is_dir():
+            raise ConversionError(f'安装目录不存在: {install_dir}')
+    archive_dir = Path(args.archive_dir).resolve() if args.archive_dir else (
+        install_dir / 'ToMesh-originals' if install_dir else None)
     report_dir = Path(args.verify_dir or args.report_dir).resolve() if (args.verify_dir or args.report_dir) else output_dir / 'reports'
     if args.no_verify:
         print('[ToMesh] 警告：--no-verify 将跳过转换后离线验证；仅用于明确的性能/兼容场景。', file=sys.stderr)
@@ -136,7 +145,9 @@ def cmd_convert(args):
         convert_special=args.convert_special,
         reverse_winding=not args.no_reverse_winding,
         output_path=out_path, report_dir=report_dir,
-        visual_dir=args.visual_dir,
+        visual_dir=args.visual_dir, install_to=install_dir,
+        archive_dir=archive_dir, trash_original=bool(args.trash_original),
+        trash_archived=bool(args.trash_original),
     )
     print(f'[ToMesh] 已写入 {result["output_zip"]} ({Path(result["output_zip"]).stat().st_size} bytes)')
     print(f'[ToMesh] 验证：{"PASS" if result.get("ok") else "FAIL"} · '
@@ -251,6 +262,12 @@ def main(argv=None):
             sp.add_argument('--verify-dir', help='verification/report directory')
             sp.add_argument('--verify-mode', choices=('standard', 'strict'), default='standard',
                             help='standard checks generated meshes; strict adds full bake and byte checks')
+            sp.add_argument('--install', action='store_true',
+                            help='install the verified pack into the pack folder and archive the original')
+            sp.add_argument('--install-dir', help='tacz folder for --install (default: source pack parent)')
+            sp.add_argument('--archive-dir', help='original archive directory (default: <install-dir>/ToMesh-originals)')
+            sp.add_argument('--trash-original', action='store_true',
+                            help='move source and old archived originals to the system recycle bin after install')
             sp.set_defaults(func=cmd_convert)
     args = p.parse_args(argv)
     try:

@@ -51,8 +51,21 @@ try {
     if ($evidence.mode -ne 'real-tk-mainloop' -or -not $evidence.final_gui.window_viewable) {
         throw 'No real, visible Tk window was recorded.'
     }
-    if (-not $evidence.selection_checked -or -not $evidence.source_unchanged) {
-        throw 'Selection/source-safety checks were not performed.'
+    if (-not $evidence.selection_checked -or -not ($evidence.source_archived -or $evidence.source_trashed)) {
+        throw 'Selection/source-install checks were not performed.'
+    }
+    if (-not $evidence.whole_pack_default) {
+        throw 'The default one-click whole-pack conversion path was not exercised.'
+    }
+    if (-not $evidence.conversion.installation) {
+        throw 'Conversion was not installed into the tacz folder.'
+    }
+    $installedZip = [string]$evidence.conversion.installation.installed_zip
+    if (-not (Test-Path -LiteralPath $installedZip)) {
+        throw "Installed mesh pack missing: $installedZip"
+    }
+    if ([IO.Path]::GetDirectoryName((Resolve-Path -LiteralPath $installedZip).Path) -ne $rootPath) {
+        throw 'Installed mesh pack is not beside the executable.'
     }
     $blocked = @($evidence.inspection.guns | Where-Object { $_.verdict -eq 'BLOCKED' })
     if ($blocked.Count -lt 1 -or $evidence.conversion.converted_guns -lt 1) {

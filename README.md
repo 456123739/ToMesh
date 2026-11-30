@@ -2,7 +2,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.3.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.4.0`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
@@ -19,8 +19,10 @@
 
 1. 把 `ToMesh.exe`（Windows）放到 `.minecraft/tacz/`，与枪包 ZIP 同级。
 2. 双击 `ToMesh.exe`，程序自动扫描同目录枪包。
-3. 选择枪包 → **审计枪包** → 勾选支持的枪 → **一键转换所选**。
-4. 产物在 `tacz/ToMesh-output/<时间戳>/<枪包>-<枪>-safe.zip`；**源包不会被修改，也不会自动激活**。把输出 ZIP 移到 `tacz/` 并移走原包后再进游戏测试。
+3. 确认「当前枪包」后点击 **一键转换并安装**。默认转换整包全部可转换枪械，不需要先审计或逐把勾选。
+4. 如果只想转换部分枪械，点击「只转换部分枪械…」，审计后勾选需要的枪，再点击「转换所选」。
+5. 转换并验证成功后，成品自动安装为 `tacz/<枪包名>-mesh.zip`，原枪包移到 `tacz/ToMesh-originals/`。此时可以直接启动游戏，无需再移动文件。
+6. 勾选「完成后把原枪包放入回收站」后，当前原枪包以及 `ToMesh-originals` 中已有的旧原枪包都会移入系统回收站；回收站不可用时自动改为归档。
 
 Windows 可执行文件由 GitHub Actions 的 Windows runner 用 PyInstaller 构建，内置 Python 运行时，不需要用户安装 Python。Linux 可执行文件可用同一脚本构建。源码运行仍支持命令行：
 
@@ -65,6 +67,9 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 | `--no-reverse-winding` | 保留 TaCZ 原始绕序；TML VBO 的平面法线会朝内。默认反向绕序，使 VBO 法线朝外。 |
 | `--dry-run` | 只出报告，不写包。 |
 | `--no-verify` | 显式跳过转换后离线验证，仅兼容旧脚本/性能测试；默认不要使用。 |
+| `--install` | 验证通过后安装到枪包所在 tacz 目录，并把原包归档到 `ToMesh-originals/`。 |
+| `--install-dir <dir>` | 指定 tacz 安装目录（默认源枪包父目录）。 |
+| `--trash-original` | 安装后把原枪包及旧归档放入系统回收站；必须通过验证，不能与 `--no-verify` 同用。 |
 | `--visual` | 额外生成辅助 A/B 三联图；默认关闭，不参与通过/失败判定。 |
 | `--workers 4` | 最多使用 4 个有界 CPU worker；worker 启动失败自动串行回退。 |
 | `--verify-mode standard/strict` | standard 做实际 ZIP 回读结构验证；strict 追加完整 bake 与未修改文件哈希。 |
