@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 import shutil
 import struct
@@ -78,7 +79,11 @@ class InstallTests(unittest.TestCase):
     def test_archive_failure_rolls_back_install(self):
         real_move = shutil.move
         def move(src, dst):
-            if Path(src) == self.source:
+            try:
+                same = Path(src).resolve() == self.source.resolve()
+            except OSError:
+                same = False
+            if same:
                 raise OSError('disk full')
             return real_move(src, dst)
         with mock.patch('tomesh.install.shutil.move', side_effect=move):
@@ -104,6 +109,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn('Old.zip', called)
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'XDG trash implementation is Linux-only')
 class LinuxTrashTests(unittest.TestCase):
     def test_xdg_trash_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,7 +184,7 @@ class ServiceInstallTests(unittest.TestCase):
                                   install_to=root, archive_dir=root / 'ToMesh-originals')
             self.assertTrue(result['ok'])
             installed = Path(result['installation']['installed_zip'])
-            self.assertEqual(installed.parent, root)
+            self.assertTrue(installed.parent.samefile(root))
             self.assertTrue(installed.is_file())
             self.assertFalse(pack.exists())
             backup = Path(result['installation']['original_backup'])
