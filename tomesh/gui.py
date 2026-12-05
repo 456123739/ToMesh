@@ -292,7 +292,7 @@ class ToMeshApp:
                      font=(family, 19, 'bold'), text_color=COLORS['text'],
                      anchor='w').pack(side='left')
         self.single_button = ctk.CTkButton(
-            self.batch_row, text='只处理单个枪包…', command=self._single_menu,
+            self.batch_row, text='只处理单个枪包…', command=self._enter_single_mode,
             fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
             border_width=0, width=120, height=30, font=(family, 11))
         self.single_button.pack(side='right', padx=(10, 0))
@@ -913,6 +913,7 @@ class ToMeshApp:
         self._invalidate_audit()
         kind = 'ZIP' if path.is_file() else '文件夹'
         self.source_info.set(f'{kind} · {path}')
+        self.status_var.set('枪包已就绪，点击「一键转换并安装」')
         self._update_controls()
 
     def _source_selected(self, value=None):
@@ -923,6 +924,14 @@ class ToMeshApp:
                 self._set_source(path)
                 return
 
+    def _enter_single_mode(self):
+        if self.busy:
+            return
+        if not self.candidates:
+            messagebox.showinfo('没有待处理枪包', '先扫描或选择枪包，再进入单包模式。', parent=self.root)
+            return
+        self._set_batch_mode(False)
+
     def _single_menu(self):
         if self.busy:
             return
@@ -931,7 +940,7 @@ class ToMeshApp:
         menu.add_command(label='选择枪包文件夹…', command=self._choose_folder)
         self._single_menu_widget = menu
         try:
-            menu.tk_popup(self.single_button.winfo_rootx(), self.single_button.winfo_rooty() + 24)
+            menu.tk_popup(self.source_menu.winfo_rootx(), self.source_menu.winfo_rooty() + 24)
         finally:
             menu.grab_release()
 

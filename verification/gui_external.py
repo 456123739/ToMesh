@@ -54,6 +54,7 @@ def main(argv=None):
     ap.add_argument('--root', type=Path, required=True)
     ap.add_argument('--display', default=':99')
     ap.add_argument('--timeout', type=float, default=180)
+    ap.add_argument('--single', action='store_true', help='click the single-pack entry first')
     args = ap.parse_args(argv)
     root = args.root.resolve(); root.mkdir(parents=True, exist_ok=True)
     shots = root / 'external-test'; shots.mkdir(exist_ok=True)
@@ -75,38 +76,60 @@ def main(argv=None):
         time.sleep(1.0)
         x, y, w, h = window_box(args.display, wid)
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(shots / 'before-click.png')
+        if args.single:
+            # Batch header's secondary entry: single-pack mode.
+            click(args.display, x + 1045, y + 203)
+            time.sleep(0.8)
+            ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(shots / 'single-mode.png')
         # Primary button is at a stable layout position (window-relative 158,385).
         click(args.display, x + 158, y + 385)
         deadline = time.time() + args.timeout
         report = None
+        report_path = None
         while time.time() < deadline:
-            reports = sorted((root / 'ToMesh-output').glob('全部枪包-*/batch-report.json'),
-                             key=lambda p: p.stat().st_mtime)
-            reports = [p for p in reports if p.stat().st_mtime >= started_at]
+            if args.single:
+                reports = sorted((root / 'ToMesh-output').glob('*/report.json'),
+                                 key=lambda p: p.stat().st_mtime)
+                reports = [p for p in reports if p.stat().st_mtime >= started_at]
+            else:
+                reports = sorted((root / 'ToMesh-output').glob('全部枪包-*/batch-report.json'),
+                                 key=lambda p: p.stat().st_mtime)
+                reports = [p for p in reports if p.stat().st_mtime >= started_at]
             if reports:
+                report_path = reports[-1]
                 try:
-                    report = json.loads(reports[-1].read_text(encoding='utf-8'))
+                    report = json.loads(report_path.read_text(encoding='utf-8'))
                 except (OSError, json.JSONDecodeError):
                     report = None
-                if report and report.get('processed_packs') == report.get('total_packs'):
-                    break
+                if report:
+                    if args.single and report.get('installation'):
+                        break
+                    if not args.single and report.get('processed_packs') == report.get('total_packs'):
+                        break
             if proc.poll() is not None:
                 break
             time.sleep(0.5)
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(shots / 'after-click.png')
         if not report:
-            raise RuntimeError('batch report not produced')
-        installed = []
-        for item in report.get('results', []):
-            z = item.get('installed_zip')
-            if z:
-                installed.append(Path(z))
+            raise RuntimeError('report not produced')
+        if args.single:
+            installed = [Path(report['installation']['installed_zip'])] if report.get('installation') else []
+            total = 1
+            converted = int(report.get('converted_guns') or 0)
+        else:
+            installed = []
+            for item in report.get('results', []):
+                z = item.get('installed_zip')
+                if z:
+                    installed.append(Path(z))
+            total = report.get('total_packs')
+            converted = report.get('converted_guns')
         if not report.get('ok'):
-            raise RuntimeError('batch report not ok: ' + json.dumps(report, ensure_ascii=False)[:1000])
+            raise RuntimeError('report not ok: ' + json.dumps(report, ensure_ascii=False)[:1000])
         if not installed or not all(p.is_file() for p in installed):
             raise RuntimeError(f'expected installed ZIPs, got {installed}')
-        print(json.dumps({'ok': True, 'window': [x, y, w, h], 'report': str(reports[-1]),
-                          'total': report['total_packs'], 'converted': report['converted_guns'],
+        print(json.dumps({'ok': True, 'window': [x, y, w, h], 'report': str(report_path),
+                          'total': total, 'converted': converted,
                           'installed': [str(p) for p in installed],
                           'screenshots': [str(shots / 'before-click.png'), str(shots / 'after-click.png')]},
                          ensure_ascii=False, indent=2))

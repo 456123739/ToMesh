@@ -234,7 +234,7 @@ def blocked_audit(ref, exc, strategy='safe', convert_special=False):
 
 
 
-def render_markdown(audits, *, tool_version='0.5.3', target='TML 0.1.8 + TML 0.2.1-hotfix'):
+def render_markdown(audits, *, tool_version='0.5.4', target='TML 0.1.8 + TML 0.2.1-hotfix'):
     lines = []
     lines.append('# ToMesh 转换就绪度报告')
     lines.append('')
