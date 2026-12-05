@@ -92,6 +92,20 @@ python ToMesh.py audit PACK.zip --full-audit
 python ToMesh.py convert PACK.zip --visual --visual-dir reports/visual
 ```
 
+## v0.5.4：真实 EMX 1.1.5 实测
+
+使用 CurseForge 文件 `6519193` 的原始 `[Tacz1.1.5+]EMX-Arms GunsPack ver1.1.5.zip.zip`（15.7 MB，SHA-256 `1f75d0ba2c22ff9c74b7a477d2fc15ab42a1a8f4fe5733a34fa7ce52fe82d444`）做真实 exe、外部 X11 点击测试：
+
+| 阶段 | 时间 |
+|---|---:|
+| 快速审计 | 3.11 s |
+| 转换 | 14.13 s |
+| 写 ZIP | 1.54 s |
+| 最终回读验证 | 0.60 s |
+| 整包 | 32.48 s |
+
+结果：25/25 把枪，2,954 项检查 0 失败，安装 `EMX-Arms-1.1.5-mesh.zip`（18.5 MB），原包归档。旧报告中的 5 个 `animation bytes unchanged` 失败已消失，仅保留 `animation missing` 警告；重复 `shell` 键按 Gson 兼容后，枪数从旧报告 24 增至 25。
+
 ## v0.5.2/v0.5.3：真实 70 枪包实测
 
 工作区真实 `tacz_default_gun`（70 把 indexed 枪、109 MB）通过真实 exe、外部 X11 点击「一键转换全部枪包」测试：
