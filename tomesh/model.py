@@ -260,12 +260,22 @@ class Pack:
         return self.path_for(animation_id, 'animations', '.animation.json')
 
     def read_json(self, path: Path, where=None):
+        duplicates = []
         try:
-            return loads(path.read_bytes())
+            value = loads(path.read_bytes(), allow_duplicate_keys=True,
+                          on_duplicate=duplicates.append)
         except OSError as exc:
             raise ConversionError(f'cannot read {where or path}: {exc}') from exc
         except ConversionError as exc:
             raise ConversionError(f'{where or path}: {exc}') from exc
+        if duplicates:
+            keys = ', '.join(dict.fromkeys(duplicates))
+            try:
+                rel = path.relative_to(self.root).as_posix()
+            except ValueError:
+                rel = str(path)
+            self.warnings.append(f'{rel}: duplicate JSON key(s) {keys}; kept the last value (TaCZ/Gson behavior)')
+        return value
 
     def load_geometry_info(self, model_id: str):
         """Parse a model once for duplicate gun displays, with bounded RAM."""

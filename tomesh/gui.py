@@ -467,13 +467,17 @@ class ToMeshApp:
                      text_color=COLORS['text'], anchor='w', justify='left',
                      wraplength=1040).grid(row=0, column=0, sticky='ew')
         self.result_var = tk.StringVar(value='')
-        ctk.CTkLabel(step3_body, textvariable=self.result_var, font=(family, 11),
-                     text_color=COLORS['muted'], anchor='w', justify='left',
-                     wraplength=1040).grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        self.result_var_label = ctk.CTkLabel(
+            step3_body, textvariable=self.result_var, font=(family, 11),
+            text_color=COLORS['muted'], anchor='w', justify='left', wraplength=1040)
+        self.result_var_label.grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        self.result_var_label.grid_remove()
         self.result_meta = tk.StringVar(value='')
-        ctk.CTkLabel(step3_body, textvariable=self.result_meta, font=(family, 10),
-                     text_color=COLORS['muted'], anchor='w', justify='left',
-                     wraplength=1040).grid(row=2, column=0, sticky='ew', pady=(4, 0))
+        self.result_meta_label = ctk.CTkLabel(
+            step3_body, textvariable=self.result_meta, font=(family, 10),
+            text_color=COLORS['muted'], anchor='w', justify='left', wraplength=1040)
+        self.result_meta_label.grid(row=2, column=0, sticky='ew', pady=(4, 0))
+        self.result_meta_label.grid_remove()
         ctk.CTkLabel(step3_body, text='完成后：启动 Minecraft；若游戏已在运行，请重启或重新加载资源包。',
                      font=(family, 10), text_color=COLORS['muted'], anchor='w').grid(
             row=3, column=0, sticky='ew', pady=(8, 0))
@@ -1209,12 +1213,15 @@ class ToMeshApp:
             self.status_label.configure(text_color=COLORS['warning'])
             self.step3_hint.set('批量转换完成但存在失败枪包；成功的成品已安装，失败项见报告。')
         self.result_var.set(f'批量输出：{self.output_dir}   ·   报告：{result.get("report_html") or "见输出目录"}')
+        self.result_var_label.grid()
         failed_rows = [p for p in (result.get('packs') or []) if not p.get('ok')]
         if failed_rows:
             names = '、'.join(str(p.get('pack_name')) for p in failed_rows[:4])
+            self.result_meta_label.grid()
             self.result_meta.set(f'失败 {failed} 个：{names}' + ('…' if failed > 4 else '')
                                  + '   ·   成功项已安装到 tacz，失败项原包保留。')
         else:
+            self.result_meta_label.grid()
             self.result_meta.set(f'共 {total} 个枪包，全部成功；原包已归档到 ToMesh-originals。')
         failed_sources = {Path(p['source']).resolve() for p in failed_rows if p.get('source')}
         self.candidates = [p for p in self.candidates if p.resolve() in failed_sources and p.exists()]
@@ -1251,7 +1258,9 @@ class ToMeshApp:
                 self.status_label.configure(text_color=COLORS['success'])
                 installed = installation.get('installed_zip', '')
                 self.result_var.set(f'已安装：{installed}   ·   现在可直接启动游戏测试。')
+                self.result_var_label.grid()
                 original = installation.get('original_backup')
+                self.result_meta_label.grid()
                 self.result_meta.set(
                     (f'原枪包：{original}' if original else '原枪包：已移入系统回收站')
                     + '   ·   报告与日志在 ToMesh-output 工作目录。')

@@ -23,7 +23,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
 from .parallel import audit_to_results, convert_to_staging, effective_workers
 from .verify import verify_conversion, verify_staged_conversion, verify_zip
 
-VERSION = '0.5.2'
+VERSION = '0.5.3'
 
 
 def _progress(progress, message, current=0, total=0):

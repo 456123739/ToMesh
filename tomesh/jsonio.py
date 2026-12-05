@@ -10,7 +10,7 @@ class ConversionError(ValueError):
     pass
 
 
-def loads(data: bytes | str):
+def loads(data: bytes | str, *, allow_duplicate_keys: bool = False, on_duplicate=None):
     text = data.decode('utf-8-sig') if isinstance(data, bytes) else data.lstrip('\ufeff')
     # Strip comments only outside quoted strings and preserve line numbers.
     out, i, quoted, escaped = [], 0, False, False
@@ -69,7 +69,10 @@ def loads(data: bytes | str):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ConversionError(f'Duplicate JSON key: {key}')
+                if not allow_duplicate_keys:
+                    raise ConversionError(f'Duplicate JSON key: {key}')
+                if on_duplicate is not None:
+                    on_duplicate(key)
             result[key] = value
         return result
     try:

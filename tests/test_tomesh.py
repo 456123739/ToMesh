@@ -34,9 +34,15 @@ class JsoncTests(unittest.TestCase):
         doc = loads('{ // hi\n "a": 1, /* x */ "b": [1,2,], }')
         self.assertEqual(doc, {'a': 1, 'b': [1, 2]})
 
-    def test_duplicate_key_rejected(self):
+    def test_duplicate_key_rejected_by_default(self):
         with self.assertRaises(ConversionError):
             loads('{"a":1,"a":2}')
+
+    def test_duplicate_key_can_match_tacz_gson_last_wins(self):
+        seen = []
+        self.assertEqual(loads('{"a":1,"a":2}', allow_duplicate_keys=True,
+                               on_duplicate=seen.append), {'a': 2})
+        self.assertEqual(seen, ['a'])
 
 
 class FloatTests(unittest.TestCase):
