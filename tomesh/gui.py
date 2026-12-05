@@ -466,7 +466,7 @@ class ToMeshApp:
         ctk.CTkLabel(step3_body, textvariable=self.step3_hint, font=(family, 16, 'bold'),
                      text_color=COLORS['text'], anchor='w', justify='left',
                      wraplength=1040).grid(row=0, column=0, sticky='ew')
-        self.result_var = tk.StringVar(value='转换完成后这里会显示成品位置和原包位置。')
+        self.result_var = tk.StringVar(value='')
         ctk.CTkLabel(step3_body, textvariable=self.result_var, font=(family, 11),
                      text_color=COLORS['muted'], anchor='w', justify='left',
                      wraplength=1040).grid(row=1, column=0, sticky='ew', pady=(8, 0))
@@ -667,8 +667,12 @@ class ToMeshApp:
         self.custom_mode = False
         self.source_box.grid()
         self.step3_box.grid()
-        self.step2_title.configure(text='STEP 2 · 一键转换全部枪包')
-        self.step2_hint.set('转换整包全部可转换枪械，验证通过后自动安装到 tacz。')
+        if self.batch_mode:
+            self.step2_title.configure(text='STEP 2 · 一键转换全部枪包')
+            self.step2_hint.set('扫描 tacz 目录内的全部枪包，逐个转换、验证并自动安装。')
+        else:
+            self.step2_title.configure(text='STEP 2 · 一键转换并安装')
+            self.step2_hint.set('转换此枪包全部可转换枪械，验证通过后自动安装到 tacz。')
         self._set_window_height(self.compact_height)
         self.guns_box.grid_remove()
         self.content.grid_rowconfigure(2, weight=0, minsize=0)
@@ -900,6 +904,8 @@ class ToMeshApp:
         self.batch_row.grid_remove()
         self.single_row.grid()
         self.source_title.configure(text='STEP 1 · 选择枪包')
+        self.step2_title.configure(text='STEP 2 · 一键转换并安装')
+        self.step2_hint.set('转换此枪包全部可转换枪械，验证通过后自动安装到 tacz。')
         self._invalidate_audit()
         kind = 'ZIP' if path.is_file() else '文件夹'
         self.source_info.set(f'{kind} · {path}')
@@ -935,6 +941,8 @@ class ToMeshApp:
             self.batch_row.grid()
             self.single_row.grid_remove()
             self.source_title.configure(text='STEP 1 · 扫描枪包')
+            self.step2_title.configure(text='STEP 2 · 一键转换全部枪包')
+            self.step2_hint.set('扫描 tacz 目录内的全部枪包，逐个转换、验证并自动安装。')
             self._invalidate_audit()
             self.source_info.set(f'tacz 目录 · {self.base} · 将按顺序处理全部枪包')
             self.batch_summary_var.set(
