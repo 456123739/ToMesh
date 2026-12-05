@@ -9,6 +9,7 @@ import copy
 import hashlib
 import html
 import json
+import re
 import shutil
 import tempfile
 import time
@@ -22,7 +23,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
 from .parallel import audit_to_results, convert_to_staging, effective_workers
 from .verify import verify_conversion, verify_staged_conversion, verify_zip
 
-VERSION = '0.4.2'
+VERSION = '0.5.0'
 
 
 def _progress(progress, message, current=0, total=0):
@@ -448,6 +449,11 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                                      convert_special=convert_special)
             timing['audit_seconds'] = round(time.perf_counter() - audit_started, 3)
             warnings = list(pack.warnings)
+            for ref, audit in zip(refs, audits):
+                for warning in audit.get('warnings') or []:
+                    text = f'{ref.index_id}: {warning}'
+                    if text not in warnings:
+                        warnings.append(text)
             candidates = []
             for ref, audit in zip(refs, audits):
                 if audit.get('verdict') == 'BLOCKED':
@@ -560,7 +566,8 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                     if verify_mode != 'none':
                         checks.extend(verify_conversion(
                             pack, out_pack, audits, conv_by_display,
-                            strict=(verify_mode == 'strict')))
+                            strict=(verify_mode == 'strict'),
+                            deep=(verify_mode == 'strict')))
                     if visual:
                         try:
                             from .visual import render_ab
@@ -649,3 +656,85 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
     finally:
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)
+
+def convert_batch(sources, output_root: Path, *, base_dir: Path, strategy: str = 'safe',
+                  visual: bool = False, progress=None, cancel=None, workers=None,
+                  verify_mode: str = 'standard', trash_original: bool = False) -> dict:
+    """Convert every source pack into one batch output directory.
+
+    A failing pack never prevents the remaining packs from being attempted.
+    Each pack keeps its own report; a compact batch report links all outcomes.
+    """
+    sources = [Path(s).resolve() for s in sources]
+    output_root = Path(output_root).resolve()
+    base_dir = Path(base_dir).resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    results = []
+    total = len(sources)
+    for index, source in enumerate(sources):
+        if _cancelled(cancel):
+            break
+        label = source.stem if source.is_file() else source.name
+        safe_label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', label).strip(' .')[:60] or 'pack'
+        pack_out = output_root / f'{index + 1:02d}-{safe_label}'
+        pack_out.mkdir(parents=True, exist_ok=True)
+        def pack_progress(message, current=0, part_total=0, _index=index, _label=label):
+            fraction = (current / part_total) if part_total else 0.0
+            overall = int(((_index + max(0.0, min(1.0, fraction))) / max(1, total)) * 100)
+            _progress(progress, f'[{_index + 1}/{total}] {_label}：{message}', overall, 100)
+        try:
+            result = convert_pack(
+                source, pack_out, gun_ids=None, strategy=strategy, visual=visual,
+                progress=pack_progress, cancel=cancel, workers=workers,
+                verify_mode=verify_mode, install_to=base_dir,
+                archive_dir=base_dir / 'ToMesh-originals',
+                trash_original=trash_original, trash_archived=trash_original)
+        except Exception as exc:
+            result = {'ok': False, 'converted_guns': 0, 'warnings': [str(exc)],
+                      'error': str(exc), 'installation': None, 'report_html': None}
+        result['source'] = str(source)
+        result['pack_name'] = label
+        results.append(result)
+    elapsed = round(time.perf_counter() - started, 3)
+    failed = [r for r in results if not r.get('ok')]
+    converted = sum(int(r.get('converted_guns') or 0) for r in results)
+    ok = bool(results) and not failed and len(results) == total
+    report = {
+        'tool': VERSION, 'batch': True, 'source_root': str(base_dir),
+        'output_root': str(output_root), 'total_packs': total, 'processed_packs': len(results),
+        'ok': ok, 'converted_guns': converted, 'failed_packs': len(failed),
+        'elapsed_seconds': elapsed, 'results': [
+            {'source': r.get('source'), 'pack_name': r.get('pack_name'),
+             'ok': bool(r.get('ok')), 'converted_guns': int(r.get('converted_guns') or 0),
+             'elapsed_seconds': r.get('elapsed_seconds'), 'error': r.get('error'),
+             'warnings': r.get('warnings') or [], 'report_html': r.get('report_html'),
+             'installed_zip': (r.get('installation') or {}).get('installed_zip')}
+            for r in results],
+    }
+    report_json = output_root / 'batch-report.json'
+    report_html = output_root / 'batch-report.html'
+    write_json(report_json, report)
+    rows = ''.join(
+        f'<tr class="{ "ok" if r["ok"] else "bad" }"><td>{html.escape(str(r["pack_name"]))}</td>'
+        f'<td>{"成功" if r["ok"] else "失败"}</td><td>{r["converted_guns"]}</td>'
+        f'<td>{r["elapsed_seconds"] or "-"}</td><td>{html.escape(str(r["error"] or ""))}</td></tr>'
+        for r in report['results'])
+    report_html.write_text(
+        '<!doctype html><meta charset="utf-8"><title>ToMesh 批量报告</title>'
+        '<style>body{font:14px system-ui;margin:32px;color:#111}table{border-collapse:collapse;width:100%}'
+        'th,td{border:1px solid #ddd;padding:8px;text-align:left}.ok{background:#ecfdf5}.bad{background:#fef2f2}</style>'
+        f'<h1>ToMesh 批量转换报告</h1><p>共 {total} 个枪包，成功 {total-len(failed)}，失败 {len(failed)}，'
+        f'转换 {converted} 把枪，耗时 {elapsed:.1f}s。</p>'
+        '<table><thead><tr><th>枪包</th><th>状态</th><th>枪械</th><th>秒</th><th>错误</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table>', encoding='utf-8')
+    return {
+        'ok': ok, 'batch': True, 'converted_guns': converted, 'total_packs': total,
+        'processed_packs': len(results), 'failed_packs': len(failed),
+        'packs': report['results'], 'output_zip': None,
+        'report_json': str(report_json), 'report_html': str(report_html),
+        'output_dir': str(output_root), 'warnings': [r.get('error') for r in failed if r.get('error')],
+        'elapsed_seconds': elapsed, 'installation': {'installed_count': len(results) - len(failed),
+                                                     'installed_zips': [r['installed_zip'] for r in report['results']
+                                                                        if r['installed_zip']]},
+    }

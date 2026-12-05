@@ -254,14 +254,21 @@ def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
     return checks
 
 
-def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict, *, strict=True):
+def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict, *, strict=True, deep=True):
     """converted: {display_id: {'old_model': id, 'new_model': id, 'stats': ...}}"""
     checks = []
     def check(name, ok, detail=''):
         checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
         return checks[-1]
-    # Strict mode hashes every untouched source member. Standard mode keeps
-    # routing/schema checks but avoids O(all pack files) hashing.
+    # Strict mode hashes every untouched source member. Standard mode relies on
+    # the pre-write staged verification plus final changed-entry hashes, so the
+    # expensive second full geo parse/bone walk is skipped.
+    hash_cache = {}
+    def file_hash(path: Path):
+        key = str(path.resolve())
+        if key not in hash_cache:
+            hash_cache[key] = sha256_file(path)
+        return hash_cache[key]
     modified = set()
     for display_id, c in converted.items():
         modified.add(c['display_rel'])
@@ -282,6 +289,41 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
     else:
         check('standard verification: untouched-file hash skipped', True,
               'use --verify-mode strict for full byte identity')
+    if not deep:
+        # Fast standard final pass: the staged verifier already checked every
+        # mesh, bone, UV and protection rule; changed entries are byte-compared
+        # after ZIP writing. Here we only verify final routing and asset bytes.
+        for a in audits:
+            display_id = a['display_id']
+            c = converted.get(display_id)
+            if not c:
+                continue
+            out_geo_path = out_pack.geo_path(c['new_model'])
+            check(f'{display_id}: output geo exists', out_geo_path.exists(), str(out_geo_path))
+            if not out_geo_path.exists():
+                continue
+            disp = out_pack.read_json(out_pack.path_for(display_id, 'display/guns', '.json'))
+            check(f'{display_id}: model_type=mesh', disp.get('model_type') == 'mesh')
+            check(f'{display_id}: display model points to new geo', disp.get('model') == c['new_model'])
+            check(f'{display_id}: texture field unchanged', disp.get('texture') == a['texture_id'])
+            check(f'{display_id}: animation field unchanged', disp.get('animation') == a['animation_id'])
+            check(f'{display_id}: stats.converted > 0', (c.get('stats') or {}).get('converted', 0) > 0)
+            if a.get('texture_path'):
+                sp = source_pack.root / a['texture_path']; op = out_pack.root / a['texture_path']
+                if sp.exists():
+                    check(f'{display_id}: texture bytes unchanged',
+                          op.exists() and file_hash(sp) == file_hash(op))
+                else:
+                    check(f'{display_id}: texture absent in source', not op.exists())
+            if a.get('animation_path'):
+                sp = source_pack.root / a['animation_path']; op = out_pack.root / a['animation_path']
+                if sp.exists():
+                    check(f'{display_id}: animation bytes unchanged',
+                          op.exists() and file_hash(sp) == file_hash(op))
+                else:
+                    check(f'{display_id}: animation absent in source',
+                          not op.exists(), 'animation missing in source; output also absent')
+        return checks
     for a in audits:
         display_id = a['display_id']
         c = converted.get(display_id)
@@ -389,10 +431,17 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
         check(f'{display_id}: animation field unchanged', disp.get('animation') == a['animation_id'])
         if a.get('texture_path'):
             sp = source_pack.root / a['texture_path']; op = out_pack.root / a['texture_path']
-            check(f'{display_id}: texture bytes unchanged',
-                  sp.exists() and op.exists() and sha256_file(sp) == sha256_file(op))
+            if sp.exists():
+                check(f'{display_id}: texture bytes unchanged',
+                      op.exists() and file_hash(sp) == file_hash(op))
+            else:
+                check(f'{display_id}: texture absent in source', not op.exists())
         if a.get('animation_path'):
             sp = source_pack.root / a['animation_path']; op = out_pack.root / a['animation_path']
-            check(f'{display_id}: animation bytes unchanged',
-                  sp.exists() and op.exists() and sha256_file(sp) == sha256_file(op))
+            if sp.exists():
+                check(f'{display_id}: animation bytes unchanged',
+                      op.exists() and file_hash(sp) == file_hash(op))
+            else:
+                check(f'{display_id}: animation absent in source',
+                      not op.exists(), 'animation missing in source; output also absent')
     return checks

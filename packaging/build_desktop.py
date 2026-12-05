@@ -35,6 +35,7 @@ def main(argv=None):
         '--hidden-import', 'tomesh.service', '--hidden-import', 'tomesh.visual',
         '--hidden-import', 'PIL.ImageGrab', '--hidden-import', 'PIL.ImageStat',
         '--add-data', f'{ROOT / "tomesh" / "assets"}{os.pathsep}tomesh/assets',
+        '--collect-all', 'customtkinter', '--collect-all', 'darkdetect',
         '--collect-all', 'numpy', '--collect-all', 'PIL',
         '--exclude-module', 'pytest', '--exclude-module', 'matplotlib',
     ]

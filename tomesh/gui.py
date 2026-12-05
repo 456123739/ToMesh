@@ -21,6 +21,7 @@ import time
 import traceback
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
+import customtkinter as ctk
 import webbrowser
 
 from . import __version__ as VERSION
@@ -38,11 +39,11 @@ STRATEGY_HELP = {
 }
 SUPPORTED_VERDICTS = frozenset({'READY', 'CAUTION'})
 COLORS = {
-    'background': '#F7F9FC', 'surface': '#FFFFFF', 'text': '#111827',
-    'muted': '#6B7280', 'border': '#E5E7EB', 'accent': '#1E3A5F',
-    'accent_active': '#162C4A', 'primary': '#059669',
-    'primary_active': '#047857', 'error': '#DC2626', 'warning': '#B45309',
-    'success': '#047857',
+    'background': '#F3F6FB', 'surface': '#FFFFFF', 'text': '#0F172A',
+    'muted': '#64748B', 'border': '#E2E8F0', 'accent': '#2563EB',
+    'accent_active': '#1D4ED8', 'primary': '#16A34A',
+    'primary_active': '#15803D', 'error': '#DC2626', 'warning': '#B45309',
+    'success': '#15803D',
 }
 
 
@@ -116,6 +117,7 @@ class ToMeshApp:
         self._task_handler = None
         self.candidates: list[Path] = []
         self.source: Path | None = None
+        self.batch_mode = True
         self.inspection: dict | None = None
         self.result: dict | None = None
         self.output_dir: Path | None = None
@@ -140,6 +142,7 @@ class ToMeshApp:
 
         self.source_var = tk.StringVar()
         self.source_info = tk.StringVar(value='正在扫描程序同目录…')
+        self.batch_summary_var = tk.StringVar(value='正在扫描 tacz 目录…')
         self.summary_var = tk.StringVar(value='尚未审计。先选择枪包，再点击「1. 审计枪包」。')
         self.detail_var = tk.StringVar(value='点击一行查看完整判定原因；点击「选择」列或按空格切换。')
         self.strategy_var = tk.StringVar(value=next(iter(STRATEGIES)))
@@ -168,13 +171,14 @@ class ToMeshApp:
         return STRATEGIES[self.strategy_var.get()]
 
     def _configure_window(self):
+        ctk.set_appearance_mode('light')
         self.root.title('ToMesh · 枪包转换')
-        self.root.configure(background=COLORS['background'])
-        width = min(1120, self.root.winfo_screenwidth() - 40)
-        self.compact_height = min(650, self.root.winfo_screenheight() - 10)
-        self.full_height = min(820, self.root.winfo_screenheight() - 10)
+        self.root.configure(fg_color=COLORS['background'])
+        width = min(1180, self.root.winfo_screenwidth() - 40)
+        self.compact_height = min(760, self.root.winfo_screenheight() - 10)
+        self.full_height = min(900, self.root.winfo_screenheight() - 10)
         self.root.geometry(f'{width}x{self.compact_height}+20+20')
-        self.root.minsize(900, 650)
+        self.root.minsize(960, 700)
         asset_dir = Path(__file__).resolve().parent / 'assets'
         icon_path = asset_dir / 'logo-icon.png'
         if icon_path.is_file():
@@ -186,169 +190,237 @@ class ToMeshApp:
         default_font = font.nametofont('TkDefaultFont')
         default_font.configure(size=11)
         family = default_font.actual('family')
+        self.ui_family = family
         style = ttk.Style(self.root)
-        # Clam supplies predictable light colors; keep platform-native fonts.
         if 'clam' in style.theme_names():
             style.theme_use('clam')
-        style.configure('.', font=default_font, foreground=COLORS['text'], background=COLORS['background'])
-        style.configure('TFrame', background=COLORS['background'])
-        style.configure('TLabel', background=COLORS['background'])
-        style.configure('Title.TLabel', font=(family, 24, 'bold'), foreground=COLORS['text'])
-        style.configure('Logo.TLabel', background=COLORS['background'])
-        style.configure('Subtitle.TLabel', foreground=COLORS['muted'])
-        style.configure('Muted.TLabel', foreground=COLORS['muted'])
-        style.configure('Status.TLabel', foreground=COLORS['text'], font=(family, 11, 'bold'))
-        style.configure('StepActive.TLabel', background=COLORS['accent'], foreground='white',
-                        font=(family, 10, 'bold'), padding=(12, 6))
-        style.configure('StepDone.TLabel', background='#D1FAE5', foreground='#047857',
-                        font=(family, 10, 'bold'), padding=(12, 6))
-        style.configure('StepIdle.TLabel', background='#E5E7EB', foreground=COLORS['muted'],
-                        font=(family, 10, 'bold'), padding=(12, 6))
-        style.configure('Step.TLabelframe', background=COLORS['surface'], bordercolor='#CBD5E1',
-                        relief='solid', borderwidth=1)
-        style.configure('Step.TLabelframe.Label', foreground=COLORS['accent'],
-                        background=COLORS['surface'], font=(family, 11, 'bold'))
-        style.configure('Hint.TLabel', foreground=COLORS['muted'], background=COLORS['surface'],
+        style.configure('Treeview', rowheight=32, background=COLORS['surface'],
+                        fieldbackground=COLORS['surface'], borderwidth=0,
                         font=(family, 10))
-        style.configure('CardText.TLabel', foreground=COLORS['text'], background=COLORS['surface'])
-        style.configure('CardTitle.TLabel', foreground=COLORS['text'], background=COLORS['surface'],
-                        font=(family, 12, 'bold'))
-        style.configure('CardFrame.TFrame', background=COLORS['surface'])
-        style.configure('TLabelframe', background=COLORS['background'], bordercolor=COLORS['border'])
-        style.configure('TLabelframe.Label', font=(family, 10, 'bold'), foreground=COLORS['text'])
-        style.configure('TButton', padding=(12, 7))
-        style.configure('TCheckbutton', background=COLORS['background'], foreground=COLORS['text'])
-        style.map('TCheckbutton',
-                  foreground=[('disabled', COLORS['muted']), ('!disabled', COLORS['text'])],
-                  background=[('active', COLORS['background'])])
-        style.configure('TMenubutton', padding=(10, 6))
-        style.configure('Primary.TButton', foreground='white', background=COLORS['primary'],
-                        font=(family, 11, 'bold'), padding=(22, 10))
-        style.map('Primary.TButton',
-                  background=[('disabled', '#D1D5DB'), ('active', COLORS['primary_active'])],
-                  foreground=[('disabled', '#6B7280'), ('!disabled', 'white')])
-        style.configure('Link.TButton', foreground=COLORS['accent'], background=COLORS['background'],
-                        borderwidth=0, relief='flat', padding=(2, 2))
-        style.map('Link.TButton', foreground=[('active', COLORS['accent_active'])])
-        style.configure('Treeview', rowheight=30, fieldbackground=COLORS['surface'], background=COLORS['surface'])
-        style.configure('Treeview.Heading', font=(family, 10, 'bold'), padding=(6, 7))
-        style.map('Treeview', background=[('selected', '#DFECFF')], foreground=[('selected', COLORS['text'])])
-        style.configure('TCombobox', fieldbackground=COLORS['surface'])
+        style.configure('Treeview.Heading', font=(family, 10, 'bold'),
+                        background='#F1F5F9', foreground=COLORS['text'], padding=(6, 8))
+        style.map('Treeview', background=[('selected', '#DBEAFE')],
+                  foreground=[('selected', COLORS['text'])])
+        style.configure('Vertical.TScrollbar', background='#CBD5E1', troughcolor=COLORS['surface'],
+                        borderwidth=0, arrowsize=12)
+        style.configure('Horizontal.TScrollbar', background='#CBD5E1', troughcolor=COLORS['surface'],
+                        borderwidth=0, arrowsize=12)
 
     def _build_widgets(self):
-        shell = ttk.Frame(self.root, padding=(24, 10))
+        family = self.ui_family
+        shell = ctk.CTkFrame(self.root, fg_color=COLORS['background'], corner_radius=0)
         shell.pack(fill='both', expand=True)
-        shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(5, weight=1)
+        shell.grid_columnconfigure(0, weight=1)
+        shell.grid_rowconfigure(2, weight=1)
         self.shell = shell
 
-        header = ttk.Frame(shell)
-        header.grid(row=0, column=0, sticky='ew', pady=(0, 6))
-        title = ttk.Frame(header)
+        header = ctk.CTkFrame(shell, fg_color='transparent')
+        header.grid(row=0, column=0, sticky='ew', padx=28, pady=(16, 8))
+        title = ctk.CTkFrame(header, fg_color='transparent')
         title.pack(side='left', fill='x', expand=True)
         logo_path = Path(__file__).resolve().parent / 'assets' / 'logo-header.png'
         if logo_path.is_file():
             try:
-                self.logo_image = tk.PhotoImage(file=str(logo_path))
-                ttk.Label(title, image=self.logo_image, style='Logo.TLabel').pack(side='left')
-            except tk.TclError:
+                from PIL import Image
+                self.logo_image = ctk.CTkImage(light_image=Image.open(logo_path), size=(281, 64))
+                ctk.CTkLabel(title, image=self.logo_image, text='',
+                             fg_color='transparent').pack(side='left')
+            except Exception:
                 self.logo_image = None
-                ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
+                ctk.CTkLabel(title, text='ToMesh', font=(family, 28, 'bold'),
+                             text_color=COLORS['text']).pack(side='left')
         else:
-            ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
-        ttk.Label(title, text='三步完成，直接启动游戏', style='Subtitle.TLabel').pack(
-            side='left', padx=(16, 0), pady=(5, 0))
-        ttk.Label(header, text=f'v{VERSION}', style='Muted.TLabel').pack(side='right')
+            ctk.CTkLabel(title, text='ToMesh', font=(family, 28, 'bold'),
+                         text_color=COLORS['text']).pack(side='left')
+        ctk.CTkLabel(title, text='把枪包变成 mesh，直接进游戏',
+                     font=(family, 12), text_color=COLORS['muted']).pack(
+            side='left', padx=(18, 0), pady=(8, 0))
+        ctk.CTkLabel(header, text=f'v{VERSION}', fg_color='#E2E8F0',
+                     text_color=COLORS['muted'], corner_radius=10,
+                     width=62, height=26, font=(family, 11, 'bold')).pack(side='right')
 
-        stepper = ttk.Frame(shell)
-        stepper.grid(row=1, column=0, sticky='ew', pady=(0, 8))
+        stepper = ctk.CTkFrame(shell, fg_color='transparent')
+        stepper.grid(row=1, column=0, sticky='ew', padx=28, pady=(0, 4))
         self.step_badges = []
-        for index, text in enumerate(('1  选择枪包', '2  转换并安装', '3  启动游戏')):
-            badge = ttk.Label(stepper, text=text, style='StepIdle.TLabel')
+        step_texts = ('1  扫描枪包', '2  转换并安装', '3  启动游戏')
+        for index, text in enumerate(step_texts):
+            badge = ctk.CTkLabel(stepper, text=text, font=(family, 12, 'bold'),
+                                 fg_color='#E2E8F0', text_color=COLORS['muted'],
+                                 corner_radius=10, height=34, width=132)
             badge.pack(side='left')
             self.step_badges.append(badge)
             if index < 2:
-                ttk.Label(stepper, text='  →  ', style='Muted.TLabel').pack(side='left')
+                ctk.CTkLabel(stepper, text='→', font=(family, 16),
+                             text_color='#94A3B8').pack(side='left', padx=10)
 
-        source_box = ttk.LabelFrame(shell, text='STEP 1 · 选择枪包',
-                                    style='Step.TLabelframe', padding=(12, 8))
-        source_box.grid(row=2, column=0, sticky='ew')
+        holder = ctk.CTkFrame(shell, fg_color='transparent', corner_radius=0,
+                              height=max(360, self.compact_height - 310))
+        holder.grid(row=2, column=0, sticky='nsew', padx=20, pady=(4, 0))
+        holder.grid_propagate(False)
+        holder.grid_columnconfigure(0, weight=1)
+        holder.grid_rowconfigure(0, weight=1)
+        self.content_holder = holder
+        content = ctk.CTkScrollableFrame(
+            holder, fg_color='transparent', corner_radius=0,
+            scrollbar_button_color='#CBD5E1', scrollbar_button_hover_color='#94A3B8')
+        content.grid(row=0, column=0, sticky='nsew')
+        content.grid_columnconfigure(0, weight=1)
+        self.content = content
+
+        def make_card(row, step_title, pady=(8, 0)):
+            frame = ctk.CTkFrame(content, fg_color=COLORS['surface'], corner_radius=16,
+                                 border_width=1, border_color=COLORS['border'])
+            frame.grid(row=row, column=0, sticky='ew', padx=0, pady=pady)
+            frame.grid_columnconfigure(0, weight=1)
+            head = ctk.CTkFrame(frame, fg_color='transparent')
+            head.grid(row=0, column=0, sticky='ew', padx=18, pady=(14, 0))
+            title_label = ctk.CTkLabel(head, text=step_title, font=(family, 14, 'bold'),
+                                       text_color=COLORS['accent'])
+            title_label.pack(side='left')
+            body = ctk.CTkFrame(frame, fg_color='transparent')
+            body.grid(row=1, column=0, sticky='ew', padx=18, pady=(6, 14))
+            body.grid_columnconfigure(0, weight=1)
+            return frame, head, title_label, body
+
+        # STEP 1: scan the whole tacz directory by default.
+        source_box, source_head, self.source_title, source_body = make_card(
+            0, 'STEP 1 · 扫描枪包')
         self.source_box = source_box
-        source_box.columnconfigure(1, weight=1)
-        ttk.Label(source_box, text='当前枪包', style='CardText.TLabel').grid(
-            row=0, column=0, sticky='w', padx=(0, 10))
-        self.source_combo = ttk.Combobox(source_box, textvariable=self.source_var, state='readonly')
-        self.source_combo.grid(row=0, column=1, sticky='ew', padx=(0, 10))
-        self.source_combo.bind('<<ComboboxSelected>>', self._source_selected)
-        self.source_menu = ttk.Menubutton(source_box, text='选择枪包 ▾')
-        self.source_menu.grid(row=0, column=2, sticky='e')
-        menu = tk.Menu(self.source_menu, tearoff=False)
-        menu.add_command(label='选择 ZIP 文件…', command=self._choose_zip)
-        menu.add_command(label='选择枪包文件夹…', command=self._choose_folder)
-        menu.add_separator()
-        menu.add_command(label='刷新同目录枪包', command=self.refresh)
-        self.source_menu.configure(menu=menu)
-        ttk.Label(source_box, textvariable=self.source_info, style='Hint.TLabel',
-                  wraplength=1000).grid(row=1, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        self.batch_row = ctk.CTkFrame(source_body, fg_color='transparent')
+        self.batch_row.grid(row=0, column=0, sticky='ew')
+        ctk.CTkLabel(self.batch_row, textvariable=self.batch_summary_var,
+                     font=(family, 19, 'bold'), text_color=COLORS['text'],
+                     anchor='w').pack(side='left')
+        self.single_button = ctk.CTkButton(
+            self.batch_row, text='只处理单个枪包…', command=self._single_menu,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            border_width=0, width=120, height=30, font=(family, 11))
+        self.single_button.pack(side='right', padx=(10, 0))
+        self.rescan_button = ctk.CTkButton(
+            self.batch_row, text='重新扫描', command=self.refresh,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            border_width=0, width=76, height=30, font=(family, 11))
+        self.rescan_button.pack(side='right', padx=(10, 0))
 
-        step2_box = ttk.LabelFrame(shell, text='STEP 2 · 一键转换并安装',
-                                   style='Step.TLabelframe', padding=(12, 8))
-        step2_box.grid(row=3, column=0, sticky='ew', pady=(8, 0))
-        step2_box.columnconfigure(0, weight=1)
+        self.single_row = ctk.CTkFrame(source_body, fg_color='transparent')
+        self.single_row.grid(row=0, column=0, sticky='ew')
+        self.single_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(self.single_row, text='当前枪包', font=(family, 11),
+                     text_color=COLORS['muted']).grid(row=0, column=0, sticky='w', padx=(0, 10))
+        self.source_combo = ctk.CTkOptionMenu(
+            self.single_row, variable=self.source_var, values=[''], command=self._source_selected,
+            fg_color='#F1F5F9', button_color='#E2E8F0', button_hover_color='#CBD5E1',
+            text_color=COLORS['text'], dropdown_fg_color=COLORS['surface'],
+            dropdown_text_color=COLORS['text'], corner_radius=8, height=34,
+            font=(family, 11), dropdown_font=(family, 11))
+        self.source_combo.grid(row=0, column=1, sticky='ew', padx=(0, 10))
+        self.source_menu = ctk.CTkButton(
+            self.single_row, text='选择枪包 ▾', command=self._single_menu,
+            fg_color='#F1F5F9', hover_color='#E2E8F0', text_color=COLORS['text'],
+            corner_radius=8, width=108, height=34, font=(family, 11))
+        self.source_menu.grid(row=0, column=2, sticky='e')
+        self.batch_back_button = ctk.CTkButton(
+            self.single_row, text='返回批量处理', command=lambda: self._set_batch_mode(True),
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=100, height=30, font=(family, 11))
+        self.batch_back_button.grid(row=0, column=3, sticky='e', padx=(10, 0))
+        self.single_row.grid_remove()
+        ctk.CTkLabel(source_body, textvariable=self.source_info, font=(family, 11),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=1, column=0, sticky='ew', pady=(8, 0))
+
+        # STEP 2: one primary action.
+        step2_box, step2_head, self.step2_title, step2_body = make_card(
+            1, 'STEP 2 · 一键转换全部枪包', pady=(8, 0))
         self.step2_box = step2_box
         self.step2_hint = tk.StringVar(
-            value='转换整包全部可转换枪械，验证通过后自动安装到 tacz。')
-        ttk.Label(step2_box, textvariable=self.step2_hint,
-                  style='Hint.TLabel').grid(row=0, column=0, sticky='w')
-        self.trash_check = ttk.Checkbutton(
-            step2_box, text='完成后把原枪包放入回收站', variable=self.trash_var)
-        self.trash_check.grid(row=0, column=1, sticky='e')
-        action_row = ttk.Frame(step2_box, style='CardFrame.TFrame')
-        action_row.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(6, 0))
-        self.main_button = ttk.Button(action_row, text='一键转换并安装', style='Primary.TButton',
-                                      command=self.convert)
-        self.main_button.pack(side='left')
-        self.custom_button = ttk.Button(action_row, text='只转换部分枪械…',
-                                        command=self._start_custom, style='Link.TButton')
-        self.custom_button.pack(side='left', padx=(12, 0))
-        self.custom_exit_button = ttk.Button(action_row, text='改为整包转换',
-                                             command=self._exit_custom, style='Link.TButton')
-        self.cancel_button = ttk.Button(action_row, text='取消', command=self.cancel)
-        self.advanced_toggle = ttk.Checkbutton(
-            action_row, text='更多设置', variable=self.advanced_var,
-            command=self._toggle_advanced)
-        self.advanced_toggle.pack(side='right')
-        ttk.Label(step2_box, textvariable=self.install_hint, style='Hint.TLabel',
-                  wraplength=1000).grid(row=2, column=0, columnspan=2, sticky='w', pady=(4, 0))
-        self.progressbar = ttk.Progressbar(step2_box, mode='determinate', maximum=100)
-        self.progressbar.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(7, 0))
-        self.status_label = ttk.Label(step2_box, textvariable=self.status_var, style='Status.TLabel')
-        self.status_label.grid(row=4, column=0, columnspan=2, sticky='w', pady=(3, 0))
+            value='扫描 tacz 目录内的全部枪包，逐个转换、验证并自动安装。')
+        self.trash_check = ctk.CTkCheckBox(
+            step2_head, text='完成后把原枪包放入回收站', variable=self.trash_var,
+            font=(family, 11), text_color=COLORS['muted'], fg_color=COLORS['accent'],
+            hover_color=COLORS['accent_active'], checkbox_width=18, checkbox_height=18,
+            corner_radius=5, border_width=2)
+        self.trash_check.pack(side='right')
+        ctk.CTkLabel(step2_body, textvariable=self.step2_hint, font=(family, 11),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=0, column=0, sticky='ew')
 
-        self.advanced_frame = ttk.Frame(step2_box, style='CardFrame.TFrame')
-        self.advanced_frame.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(5, 0))
-        self.advanced_frame.columnconfigure(1, weight=1)
-        ttk.Label(self.advanced_frame, text='转换策略', style='CardText.TLabel').grid(
-            row=0, column=0, sticky='w', padx=(0, 8))
-        self.strategy_combo = ttk.Combobox(self.advanced_frame, textvariable=self.strategy_var,
-                                           values=list(STRATEGIES), state='readonly', width=28)
-        self.strategy_combo.grid(row=0, column=1, sticky='w')
-        self.strategy_combo.bind('<<ComboboxSelected>>', self._strategy_changed)
-        self.visual_check = ttk.Checkbutton(
-            self.advanced_frame, text='生成离线视觉 A/B（较慢，仅辅助）', variable=self.visual_var)
-        self.visual_check.grid(row=0, column=2, sticky='e')
-        ttk.Label(self.advanced_frame, textvariable=self.strategy_help, style='Hint.TLabel',
-                  wraplength=1000).grid(row=1, column=0, columnspan=3, sticky='w', pady=(3, 0))
+        action_row = ctk.CTkFrame(step2_body, fg_color='transparent')
+        action_row.grid(row=1, column=0, sticky='ew', pady=(10, 0))
+        self.main_button = ctk.CTkButton(
+            action_row, text='一键转换全部枪包', command=self.convert,
+            fg_color=COLORS['primary'], hover_color=COLORS['primary_active'],
+            text_color='white', corner_radius=10, height=44, width=240,
+            font=(family, 14, 'bold'))
+        self.main_button.pack(side='left')
+        self.custom_button = ctk.CTkButton(
+            action_row, text='只转换部分枪械…', command=self._start_custom,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=120, height=32, font=(family, 11))
+        self.custom_button.pack(side='left', padx=(10, 0))
+        self.custom_exit_button = ctk.CTkButton(
+            action_row, text='改为整包转换', command=self._exit_custom,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=100, height=32, font=(family, 11))
+        self.cancel_button = ctk.CTkButton(
+            action_row, text='取消', command=self.cancel, fg_color='transparent',
+            hover_color='#FEF2F2', text_color=COLORS['error'], width=54, height=32,
+            font=(family, 11))
+        self.advanced_toggle = ctk.CTkCheckBox(
+            action_row, text='更多设置', variable=self.advanced_var,
+            command=self._toggle_advanced, font=(family, 11),
+            text_color=COLORS['muted'], fg_color=COLORS['accent'],
+            hover_color=COLORS['accent_active'], checkbox_width=16, checkbox_height=16,
+            corner_radius=4, border_width=2)
+        self.advanced_toggle.pack(side='right')
+
+        ctk.CTkLabel(step2_body, textvariable=self.install_hint, font=(family, 10),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        self.progressbar = ctk.CTkProgressBar(
+            step2_body, height=8, corner_radius=4, fg_color='#E2E8F0',
+            progress_color=COLORS['accent'])
+        self.progressbar.grid(row=3, column=0, sticky='ew', pady=(10, 0))
+        self.progressbar.set(0)
+        self.status_label = ctk.CTkLabel(
+            step2_body, textvariable=self.status_var, font=(family, 12, 'bold'),
+            text_color=COLORS['text'], anchor='w', justify='left')
+        self.status_label.grid(row=4, column=0, sticky='ew', pady=(6, 0))
+
+        self.advanced_frame = ctk.CTkFrame(step2_body, fg_color='#F8FAFC', corner_radius=10)
+        self.advanced_frame.grid(row=5, column=0, sticky='ew', pady=(8, 0))
+        self.advanced_frame.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(self.advanced_frame, text='转换策略', font=(family, 11),
+                     text_color=COLORS['text']).grid(row=0, column=0, sticky='w', padx=(12, 8), pady=10)
+        self.strategy_combo = ctk.CTkOptionMenu(
+            self.advanced_frame, variable=self.strategy_var, values=list(STRATEGIES),
+            command=self._strategy_changed, fg_color='white', button_color='#E2E8F0',
+            button_hover_color='#CBD5E1', text_color=COLORS['text'], corner_radius=8,
+            height=32, width=210, font=(family, 11), dropdown_font=(family, 11))
+        self.strategy_combo.grid(row=0, column=1, sticky='w', pady=10)
+        self.visual_check = ctk.CTkCheckBox(
+            self.advanced_frame, text='生成离线视觉 A/B（较慢，仅辅助）', variable=self.visual_var,
+            font=(family, 10), text_color=COLORS['muted'], fg_color=COLORS['accent'],
+            hover_color=COLORS['accent_active'], checkbox_width=16, checkbox_height=16,
+            corner_radius=4, border_width=2)
+        self.visual_check.grid(row=0, column=2, sticky='e', padx=12, pady=10)
+        ctk.CTkLabel(self.advanced_frame, textvariable=self.strategy_help, font=(family, 10),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=980).grid(row=1, column=0, columnspan=3, sticky='ew',
+                                          padx=12, pady=(0, 10))
         self.advanced_frame.grid_remove()
 
-        guns_box = ttk.LabelFrame(shell, text='枪械列表（勾选要转换的枪）',
-                                  style='Step.TLabelframe', padding=(12, 8))
-        guns_box.grid(row=4, column=0, sticky='nsew', pady=(8, 0))
+        # Optional gun table (only for partial conversion).
+        guns_box = ctk.CTkFrame(content, fg_color=COLORS['surface'], corner_radius=16,
+                                border_width=1, border_color=COLORS['border'])
+        guns_box.grid(row=2, column=0, sticky='nsew', padx=0, pady=(8, 0))
         self.guns_box = guns_box
-        guns_box.columnconfigure(0, weight=1)
-        guns_box.rowconfigure(1, weight=1, minsize=200)
-        ttk.Label(guns_box, textvariable=self.summary_var, style='CardText.TLabel').grid(
-            row=0, column=0, sticky='w', pady=(0, 5))
+        guns_box.grid_columnconfigure(0, weight=1)
+        guns_box.grid_rowconfigure(2, weight=1, minsize=200)
+        ctk.CTkLabel(guns_box, text='枪械列表', font=(family, 14, 'bold'),
+                     text_color=COLORS['accent']).grid(row=0, column=0, sticky='w', padx=18, pady=(12, 0))
+        ctk.CTkLabel(guns_box, textvariable=self.summary_var, font=(family, 11),
+                     text_color=COLORS['muted']).grid(row=1, column=0, sticky='w', padx=18, pady=(4, 6))
         columns = ('check', 'name', 'id', 'cubes', 'bones', 'vertices', 'verdict', 'reason')
         self.tree = ttk.Treeview(guns_box, columns=columns, show='headings',
                                  selectmode='browse', height=8)
@@ -358,79 +430,94 @@ class ToMeshApp:
             self.tree.heading(key, text=heading)
             self.tree.column(key, width=width, minwidth=40, stretch=key in ('name', 'id', 'reason'),
                              anchor='center' if key in ('check', 'cubes', 'bones', 'vertices', 'verdict') else 'w')
-        self.tree.grid(row=1, column=0, sticky='nsew')
+        self.tree.grid(row=2, column=0, sticky='nsew', padx=(18, 0))
         scroll = ttk.Scrollbar(guns_box, orient='vertical', command=self.tree.yview)
-        scroll.grid(row=1, column=1, sticky='ns')
+        scroll.grid(row=2, column=1, sticky='ns', padx=(0, 10))
         horizontal = ttk.Scrollbar(guns_box, orient='horizontal', command=self.tree.xview)
-        horizontal.grid(row=2, column=0, sticky='ew')
+        horizontal.grid(row=3, column=0, sticky='ew', padx=(18, 0))
         self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
         self.tree.tag_configure('BLOCKED', foreground=COLORS['error'])
         self.tree.tag_configure('CAUTION', foreground=COLORS['warning'])
         self.tree.bind('<Button-1>', self._tree_click)
         self.tree.bind('<space>', self._tree_space)
         self.tree.bind('<<TreeviewSelect>>', self._show_gun_detail)
-        controls = ttk.Frame(guns_box, style='CardFrame.TFrame')
-        controls.grid(row=3, column=0, sticky='ew', pady=(4, 0))
-        self.select_toggle_button = ttk.Button(controls, text='全选支持',
-                                               command=self._toggle_all_supported,
-                                               style='Link.TButton')
+        controls = ctk.CTkFrame(guns_box, fg_color='transparent')
+        controls.grid(row=4, column=0, sticky='ew', padx=18, pady=(8, 12))
+        self.select_toggle_button = ctk.CTkButton(
+            controls, text='全选支持', command=self._toggle_all_supported,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=80, height=28, font=(family, 11))
         self.select_toggle_button.pack(side='left')
-        ttk.Label(controls, text='点击行首或按空格切换选中；BLOCKED 不可转换。',
-                  style='Hint.TLabel').pack(side='left', padx=10)
-        # Full reason remains in the table and report; avoid a wrapped line
-        # that squeezes the table controls on 720p screens.
+        ctk.CTkLabel(controls, text='点击行首或按空格切换选中；BLOCKED 不可转换。',
+                     font=(family, 10), text_color=COLORS['muted']).pack(side='left', padx=10)
+        self.detail_var = tk.StringVar(value='点击一行查看完整原因。')
+        ctk.CTkLabel(guns_box, textvariable=self.detail_var, font=(family, 10),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=980).grid(row=5, column=0, columnspan=2, sticky='ew',
+                                          padx=18, pady=(0, 12))
         self.guns_box.grid_remove()
 
-        step3_box = ttk.LabelFrame(shell, text='STEP 3 · 启动游戏',
-                                   style='Step.TLabelframe', padding=(12, 8))
-        step3_box.grid(row=5, column=0, sticky='nsew', pady=(8, 0))
+        # STEP 3: outcome.
+        step3_box, step3_head, self.step3_title, step3_body = make_card(
+            3, 'STEP 3 · 启动游戏', pady=(8, 0))
         self.step3_box = step3_box
-        step3_box.columnconfigure(0, weight=1)
         self.step3_hint = tk.StringVar(
             value='完成后成品会直接出现在 tacz 根目录，原枪包归档到 ToMesh-originals。')
-        ttk.Label(step3_box, textvariable=self.step3_hint, style='CardTitle.TLabel',
-                  wraplength=1000).grid(row=0, column=0, sticky='w')
+        ctk.CTkLabel(step3_body, textvariable=self.step3_hint, font=(family, 16, 'bold'),
+                     text_color=COLORS['text'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=0, column=0, sticky='ew')
         self.result_var = tk.StringVar(value='转换完成后这里会显示成品位置和原包位置。')
-        ttk.Label(step3_box, textvariable=self.result_var, style='Hint.TLabel',
-                  wraplength=1000).grid(row=1, column=0, sticky='w', pady=(4, 0))
+        ctk.CTkLabel(step3_body, textvariable=self.result_var, font=(family, 11),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=1, column=0, sticky='ew', pady=(8, 0))
         self.result_meta = tk.StringVar(value='')
-        ttk.Label(step3_box, textvariable=self.result_meta, style='Hint.TLabel',
-                  wraplength=1000).grid(row=2, column=0, sticky='w', pady=(2, 0))
-        ttk.Label(step3_box, text='完成后：启动 Minecraft；若游戏已在运行，请重启或重新加载资源包。',
-                  style='Hint.TLabel', wraplength=1000).grid(row=3, column=0, sticky='w', pady=(4, 0))
-        ttk.Label(step3_box,
-                  text='完成后无需再移动文件：成品在 tacz 根目录，原包在 ToMesh-originals。',
-                  style='Hint.TLabel', wraplength=1000).grid(row=5, column=0, sticky='w', pady=(4, 0))
-        self.result_actions = ttk.Frame(step3_box, style='CardFrame.TFrame')
-        self.result_actions.grid(row=4, column=0, sticky='w', pady=(6, 0))
-        self.output_button = ttk.Button(self.result_actions, text='打开结果文件夹',
-                                        command=self._open_output, style='Link.TButton')
+        ctk.CTkLabel(step3_body, textvariable=self.result_meta, font=(family, 10),
+                     text_color=COLORS['muted'], anchor='w', justify='left',
+                     wraplength=1040).grid(row=2, column=0, sticky='ew', pady=(4, 0))
+        ctk.CTkLabel(step3_body, text='完成后：启动 Minecraft；若游戏已在运行，请重启或重新加载资源包。',
+                     font=(family, 10), text_color=COLORS['muted'], anchor='w').grid(
+            row=3, column=0, sticky='ew', pady=(8, 0))
+        self.result_actions = ctk.CTkFrame(step3_body, fg_color='transparent')
+        self.result_actions.grid(row=4, column=0, sticky='w', pady=(8, 0))
+        self.output_button = ctk.CTkButton(
+            self.result_actions, text='打开结果文件夹', command=self._open_output,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=116, height=30, font=(family, 11))
         self.output_button.pack(side='left')
-        self.report_button = ttk.Button(self.result_actions, text='查看报告',
-                                        command=self._open_report, style='Link.TButton')
-        self.report_button.pack(side='left', padx=(14, 0))
+        self.report_button = ctk.CTkButton(
+            self.result_actions, text='查看报告', command=self._open_report,
+            fg_color='transparent', hover_color='#EFF6FF', text_color=COLORS['accent'],
+            width=84, height=30, font=(family, 11))
+        self.report_button.pack(side='left', padx=(6, 0))
         self.result_actions.grid_remove()
 
-        log_bar = ttk.Frame(shell)
-        log_bar.grid(row=6, column=0, sticky='ew', pady=(6, 0))
+        log_bar = ctk.CTkFrame(shell, fg_color='transparent')
+        log_bar.grid(row=6, column=0, sticky='ew', padx=28, pady=(2, 8))
         self.log_var = tk.BooleanVar(value=False)
-        self.log_toggle = ttk.Checkbutton(log_bar, text='显示运行日志', variable=self.log_var,
-                                          command=self._toggle_log)
+        self.log_toggle = ctk.CTkCheckBox(
+            log_bar, text='显示运行日志', variable=self.log_var, command=self._toggle_log,
+            font=(family, 10), text_color=COLORS['muted'], fg_color=COLORS['accent'],
+            hover_color=COLORS['accent_active'], checkbox_width=15, checkbox_height=15,
+            corner_radius=4, border_width=2)
         self.log_toggle.pack(side='left')
-        self.log_box = ttk.LabelFrame(shell, text='运行日志', padding=(10, 6))
-        self.log_box.grid(row=7, column=0, sticky='nsew', pady=(4, 0))
-        self.log_text = tk.Text(self.log_box, height=4, wrap='word', state='disabled', relief='flat',
-                                background=COLORS['surface'], foreground=COLORS['muted'],
-                                font=font.nametofont('TkDefaultFont'))
-        self.log_text.pack(side='left', fill='both', expand=True)
+        self.log_box = ctk.CTkFrame(shell, fg_color=COLORS['surface'], corner_radius=12,
+                                    border_width=1, border_color=COLORS['border'])
+        self.log_box.grid(row=7, column=0, sticky='nsew', padx=28, pady=(6, 16))
+        self.log_box.grid_columnconfigure(0, weight=1)
+        self.log_box.grid_rowconfigure(0, weight=1)
+        self.log_text = tk.Text(self.log_box, height=5, wrap='word', state='disabled',
+                                relief='flat', borderwidth=0, highlightthickness=0,
+                                background='#F8FAFC', foreground=COLORS['muted'],
+                                font=(family, 10), padx=10, pady=8)
+        self.log_text.grid(row=0, column=0, sticky='nsew', padx=(6, 0), pady=6)
         log_scroll = ttk.Scrollbar(self.log_box, orient='vertical', command=self.log_text.yview)
-        log_scroll.pack(side='right', fill='y')
+        log_scroll.grid(row=0, column=1, sticky='ns', padx=(0, 6), pady=6)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_box.grid_remove()
 
         self._install_changed()
         self._update_controls()
-        self._log('就绪：选择枪包后点击「一键转换并安装」。')
+        self._log('就绪：扫描到枪包后点击「一键转换全部枪包」。')
 
     def _record_phase(self, phase: str):
         self.phase = phase
@@ -507,11 +594,11 @@ class ToMeshApp:
     def _toggle_log(self):
         if self.log_var.get():
             self.log_box.grid()
-            self.shell.rowconfigure(7, weight=1, minsize=110)
+            self.shell.grid_rowconfigure(7, weight=1, minsize=110)
             self._set_window_height(self.full_height)
         else:
             self.log_box.grid_remove()
-            self.shell.rowconfigure(7, weight=0, minsize=0)
+            self.shell.grid_rowconfigure(7, weight=0, minsize=0)
             if not self.custom_mode and not self.advanced_var.get():
                 self._set_window_height(self.compact_height)
 
@@ -529,18 +616,17 @@ class ToMeshApp:
             done = 0 if active == 1 else -1
         elif result_ok:
             active, done = 2, 1
-        elif self.source:
+        elif (self.candidates if self.batch_mode else self.source):
             active, done = 1, 0
         else:
             active, done = 0, -1
         for index, badge in enumerate(self.step_badges):
             if index == active:
-                style = 'StepActive.TLabel'
+                badge.configure(fg_color=COLORS['accent'], text_color='white')
             elif index <= done:
-                style = 'StepDone.TLabel'
+                badge.configure(fg_color='#DCFCE7', text_color='#15803D')
             else:
-                style = 'StepIdle.TLabel'
-            badge.configure(style=style)
+                badge.configure(fg_color='#E2E8F0', text_color=COLORS['muted'])
         if hasattr(self, 'step3_hint'):
             if result_ok:
                 self.step3_hint.set('完成：成品已直接安装到 tacz，现在可以启动游戏。')
@@ -559,12 +645,12 @@ class ToMeshApp:
         self.custom_mode = True
         self.source_box.grid_remove()
         self.step3_box.grid_remove()
-        self.step2_box.configure(text='STEP 2 · 选择要转换的枪械')
+        self.step2_title.configure(text='STEP 2 · 选择要转换的枪械')
         self.step2_hint.set('勾选需要转换的枪械；BLOCKED 枪械不可选择。')
         self._set_window_height(self.full_height)
         self.guns_box.grid()
-        self.shell.rowconfigure(4, weight=3, minsize=300)
-        self.shell.rowconfigure(5, weight=0, minsize=0)
+        self.content.grid_rowconfigure(2, weight=3, minsize=300)
+        self.content.grid_rowconfigure(3, weight=0, minsize=0)
         if not self.custom_exit_button.winfo_manager():
             self.custom_exit_button.pack(side='left', padx=(8, 0))
         if self.custom_button.winfo_manager():
@@ -581,12 +667,12 @@ class ToMeshApp:
         self.custom_mode = False
         self.source_box.grid()
         self.step3_box.grid()
-        self.step2_box.configure(text='STEP 2 · 一键转换并安装')
+        self.step2_title.configure(text='STEP 2 · 一键转换全部枪包')
         self.step2_hint.set('转换整包全部可转换枪械，验证通过后自动安装到 tacz。')
         self._set_window_height(self.compact_height)
         self.guns_box.grid_remove()
-        self.shell.rowconfigure(4, weight=0, minsize=0)
-        self.shell.rowconfigure(5, weight=1)
+        self.content.grid_rowconfigure(2, weight=0, minsize=0)
+        self.content.grid_rowconfigure(3, weight=1)
         if self.custom_exit_button.winfo_manager():
             self.custom_exit_button.pack_forget()
         if not self.custom_button.winfo_manager():
@@ -602,29 +688,46 @@ class ToMeshApp:
 
     def _update_controls(self):
         idle = not self.busy and not self.closing
-        self.source_combo.configure(state='readonly' if idle else 'disabled')
-        self.source_menu.configure(state='normal' if idle else 'disabled')
+        self.source_combo.configure(state='normal' if idle and not self.batch_mode else 'disabled')
+        self.source_menu.configure(state='normal' if idle and not self.batch_mode else 'disabled')
         self.strategy_combo.configure(state='readonly' if idle else 'disabled')
         for widget in (self.visual_check, self.advanced_toggle):
             widget.configure(state='normal' if idle else 'disabled')
         self.trash_check.configure(state='normal' if idle else 'disabled')
+        self.single_button.configure(state='normal' if idle else 'disabled')
+        self.rescan_button.configure(state='normal' if idle else 'disabled')
         valid_audit = self.inspection is not None and self.audited_strategy == self.strategy
         if self.busy:
             self.main_button.configure(state='disabled')
-        elif self.result and self.result.get('ok') and not self.source:
-            self.main_button.configure(text='已完成', command=self.convert, state='disabled')
+        elif self.batch_mode:
+            if not self.candidates:
+                self.main_button.configure(
+                    text=('已完成' if self.result and self.result.get('ok') else '没有待处理枪包'),
+                    command=self.convert, state='disabled', fg_color='#E2E8F0',
+                    text_color=COLORS['muted'])
+            else:
+                self.main_button.configure(text='一键转换全部枪包', command=self.convert,
+                                           state='normal', fg_color=COLORS['primary'],
+                                           text_color='white')
         elif not self.source:
-            self.main_button.configure(text='先选择枪包', command=self.convert, state='disabled')
+            self.main_button.configure(text='先选择枪包', command=self.convert, state='disabled',
+                                       fg_color='#E2E8F0', text_color=COLORS['muted'])
         elif not self.custom_mode:
-            self.main_button.configure(text='一键转换并安装', command=self.convert, state='normal')
+            self.main_button.configure(text='一键转换并安装', command=self.convert, state='normal',
+                                       fg_color=COLORS['primary'], text_color='white')
         elif not valid_audit:
             self.main_button.configure(text='准备枪械列表…', command=self.convert, state='disabled')
         elif not self.checked:
             self.main_button.configure(text='请选择枪械', command=self.convert, state='disabled')
         else:
-            self.main_button.configure(text='转换所选', command=self.convert, state='normal')
-        self.custom_button.configure(
-            state='normal' if idle and self.source and not self.custom_mode else 'disabled')
+            self.main_button.configure(text='转换所选', command=self.convert, state='normal',
+                                       fg_color=COLORS['primary'], text_color='white')
+        want_custom = idle and not self.batch_mode and self.source and not self.custom_mode
+        self.custom_button.configure(state='normal' if want_custom else 'disabled')
+        if want_custom and not self.custom_button.winfo_manager():
+            self.custom_button.pack(side='left', padx=(12, 0))
+        elif not want_custom and self.custom_button.winfo_manager():
+            self.custom_button.pack_forget()
         self.custom_exit_button.configure(
             state='normal' if idle and self.custom_mode else 'disabled')
         self.select_toggle_button.configure(
@@ -655,9 +758,9 @@ class ToMeshApp:
         self._record_phase(name)
         self.status_var.set({'scanning': '正在扫描枪包…', 'inspecting': '正在准备枪械列表…',
                              'converting': '正在转换、验证并安装…'}[name])
-        self.status_label.configure(foreground=COLORS['text'])
-        self.progressbar.configure(mode='indeterminate')
-        self.progressbar.start(12)
+        self.status_label.configure(text_color=COLORS['text'])
+        self.progressbar.set(0)
+        self.progressbar.start()
         self._update_controls()
         event = self.cancel_event
 
@@ -687,12 +790,12 @@ class ToMeshApp:
                 self._log(text)
                 if isinstance(total, (int, float)) and total > 0:
                     self.progressbar.stop()
-                    self.progressbar.configure(mode='determinate', maximum=total, value=max(0, min(current, total)))
+                    self.progressbar.set(max(0.0, min(1.0, current / total)))
             else:
                 self.busy = False
                 self._flush_pending_log()
                 self.progressbar.stop()
-                self.progressbar.configure(mode='determinate', maximum=100, value=0)
+                self.progressbar.set(0)
                 if self.closing:
                     self._persist_log()
                     self.root.destroy()
@@ -744,6 +847,8 @@ class ToMeshApp:
         previous = self.source
         self.candidates = paths
         self.source_combo.configure(values=[str(p) for p in paths])
+        self.batch_summary_var.set(
+            f'已发现 {len(paths)} 个枪包，将全部转换' if paths else '没有发现待处理枪包')
         self._log(f'扫描完成：找到 {len(paths)} 个候选枪包。')
         self._record_phase('scanned')
         if not paths:
@@ -754,6 +859,7 @@ class ToMeshApp:
             self.status_var.set('没有找到枪包')
             if self.smoke_dir:
                 self._finish_smoke(False, '未扫描到合成 ZIP 枪包。')
+            self._update_controls()
             return
         if self.smoke_dir:
             zip_paths = [p for p in paths if p.suffix.lower() == '.zip' and p.is_file()]
@@ -761,14 +867,9 @@ class ToMeshApp:
                 self._finish_smoke(False, '扫描结果中没有 ZIP。')
                 return
             preferred = next((p for p in zip_paths if p.name == 'ToMeshDesktopSmoke.zip'), zip_paths[0])
-        else:
-            preferred = self.initial_sources[0] if self.initial_sources else previous
-            if preferred not in paths:
-                preferred = paths[0]
-        self.initial_sources = []
-        self._set_source(preferred)
-        self.status_var.set('枪包已就绪，点击「一键转换并安装」')
-        if self.smoke_dir:
+            self.initial_sources = []
+            self._set_source(preferred)
+            self.status_var.set('枪包已就绪，点击「一键转换并安装」')
             self._smoke_before = _fingerprint(preferred)
             self._smoke_evidence['discovered_sources'] = [str(p) for p in paths]
             self._smoke_evidence['scanned'] = self._snapshot()
@@ -777,18 +878,77 @@ class ToMeshApp:
             self.trash_var.set(False)
             self._install_changed()
             self.root.after(250, self._smoke_start_custom)
+            return
+        if self.batch_mode:
+            self.source = None
+            self.source_var.set('')
+            self._invalidate_audit()
+            self.source_info.set(f'tacz 目录 · {self.base} · 将按顺序处理全部枪包')
+            self.status_var.set(f'已发现 {len(paths)} 个枪包，点击「一键转换全部枪包」')
+            self._update_controls()
+            return
+        preferred = previous
+        if preferred not in paths:
+            preferred = paths[0]
+        self._set_source(preferred)
+        self.status_var.set('枪包已就绪，点击「一键转换并安装」')
 
     def _set_source(self, path: Path):
+        self.batch_mode = False
         self.source = path
         self.source_var.set(str(path))
+        self.batch_row.grid_remove()
+        self.single_row.grid()
+        self.source_title.configure(text='STEP 1 · 选择枪包')
         self._invalidate_audit()
         kind = 'ZIP' if path.is_file() else '文件夹'
         self.source_info.set(f'{kind} · {path}')
         self._update_controls()
 
-    def _source_selected(self, _event=None):
-        if not self.busy and self.source_combo.current() >= 0:
-            self._set_source(self.candidates[self.source_combo.current()])
+    def _source_selected(self, value=None):
+        if self.busy or not value:
+            return
+        for path in self.candidates:
+            if str(path) == str(value):
+                self._set_source(path)
+                return
+
+    def _single_menu(self):
+        if self.busy:
+            return
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label='选择 ZIP 文件…', command=self._choose_zip)
+        menu.add_command(label='选择枪包文件夹…', command=self._choose_folder)
+        self._single_menu_widget = menu
+        try:
+            menu.tk_popup(self.single_button.winfo_rootx(), self.single_button.winfo_rooty() + 24)
+        finally:
+            menu.grab_release()
+
+    def _set_batch_mode(self, enabled=True):
+        if self.busy:
+            return
+        self.batch_mode = bool(enabled)
+        if self.batch_mode:
+            self.source = None
+            self.source_var.set('')
+            self.batch_row.grid()
+            self.single_row.grid_remove()
+            self.source_title.configure(text='STEP 1 · 扫描枪包')
+            self._invalidate_audit()
+            self.source_info.set(f'tacz 目录 · {self.base} · 将按顺序处理全部枪包')
+            self.batch_summary_var.set(
+                f'已发现 {len(self.candidates)} 个枪包，将全部转换' if self.candidates else '没有发现待处理枪包')
+            self.status_var.set(
+                f'已发现 {len(self.candidates)} 个枪包，点击「一键转换全部枪包」' if self.candidates
+                else '没有发现待处理枪包，请重新扫描')
+        else:
+            self.batch_row.grid_remove()
+            self.single_row.grid()
+            if self.source is None and self.candidates:
+                self._set_source(self.candidates[0])
+                return
+        self._update_controls()
 
     def _choose_zip(self):
         selected = filedialog.askopenfilename(parent=self.root, title='选择 TaCZ 枪包 ZIP', initialdir=self.base,
@@ -821,7 +981,7 @@ class ToMeshApp:
         self.summary_var.set('自定义选择：点击「自定义枪械…」审计后勾选。')
         self.detail_var.set('点击一行查看完整原因；点击选择列或按空格切换。')
 
-    def _strategy_changed(self, _event=None):
+    def _strategy_changed(self, _value=None):
         self.strategy_help.set(STRATEGY_HELP[self.strategy])
         self._invalidate_audit()
         self.status_var.set('策略已变更，请重新审计。')
@@ -934,7 +1094,47 @@ class ToMeshApp:
     def selected_gun_ids(self) -> list[str]:
         return list(dict.fromkeys(str(gun['id']) for iid, gun in self.guns.items() if iid in self.checked))
 
+    def _convert_batch(self):
+        if self.busy:
+            return
+        if not self.candidates:
+            messagebox.showinfo('没有待处理枪包', 'tacz 目录中没有发现 ZIP 或枪包文件夹。', parent=self.root)
+            return
+        if self.strategy == 'all' and not self.smoke_dir:
+            if not messagebox.askyesno('确认激进策略', STRATEGY_HELP['all'] + '\n\n确认继续？',
+                                       parent=self.root, default='no'):
+                return
+        trash = bool(self.trash_var.get())
+        if trash and not self.smoke_dir:
+            if not messagebox.askyesno(
+                    '删除原枪包',
+                    f'转换并验证成功后，{len(self.candidates)} 个原枪包以及 ToMesh-originals 中已有的全部原枪包\n'
+                    '都会移入系统回收站。\n\n如果回收站不可用，会改为归档保留。确认继续？',
+                    parent=self.root, default='no'):
+                return
+        self.result = None
+        try:
+            batch_root = make_output_directory(self.base, Path('全部枪包'))
+        except Exception as exc:
+            self._fail(str(exc), traceback.format_exc())
+            return
+        self.output_dir = batch_root
+        sources = list(self.candidates)
+        strategy = self.strategy
+        visual = self.visual_var.get()
+        self.result_var.set(f'批量工作目录：{batch_root}')
+        self._log(f'批量转换 {len(sources)} 个枪包 → {batch_root}；安装到 {self.base}。')
+        def work(progress, cancel):
+            from .service import convert_batch
+            return convert_batch(sources, batch_root, base_dir=self.base, strategy=strategy,
+                                 visual=visual, progress=progress, cancel=cancel,
+                                 trash_original=trash)
+        self._start_task('converting', work, self._converted)
+
     def convert(self):
+        if self.batch_mode:
+            self._convert_batch()
+            return
         if self.busy or not self.source:
             return
         if self.custom_mode:
@@ -981,9 +1181,50 @@ class ToMeshApp:
                                 trash_archived=trash)
         self._start_task('converting', convert, self._converted)
 
+    def _converted_batch(self, result):
+        self.result = result
+        self.output_dir = Path(result.get('output_dir') or self.output_dir or self.base)
+        for warning in result.get('warnings') or []:
+            if warning:
+                self._log(f'警告：{warning}')
+        self._record_phase('converted' if result.get('ok') else 'conversion_failed')
+        total = int(result.get('total_packs') or len(result.get('packs') or []))
+        processed = int(result.get('processed_packs') or 0)
+        failed = int(result.get('failed_packs') or 0)
+        converted = int(result.get('converted_guns') or 0)
+        if result.get('ok'):
+            self.status_var.set(f'批量完成：{total} 个枪包，共 {converted} 把枪，已安装到 tacz。')
+            self.status_label.configure(text_color=COLORS['success'])
+            self.step3_hint.set('批量转换完成：成品已全部安装到 tacz，现在可以启动游戏。')
+        else:
+            self.status_var.set(f'批量完成：{processed}/{total} 个枪包，成功 {processed - failed}，失败 {failed}。')
+            self.status_label.configure(text_color=COLORS['warning'])
+            self.step3_hint.set('批量转换完成但存在失败枪包；成功的成品已安装，失败项见报告。')
+        self.result_var.set(f'批量输出：{self.output_dir}   ·   报告：{result.get("report_html") or "见输出目录"}')
+        failed_rows = [p for p in (result.get('packs') or []) if not p.get('ok')]
+        if failed_rows:
+            names = '、'.join(str(p.get('pack_name')) for p in failed_rows[:4])
+            self.result_meta.set(f'失败 {failed} 个：{names}' + ('…' if failed > 4 else '')
+                                 + '   ·   成功项已安装到 tacz，失败项原包保留。')
+        else:
+            self.result_meta.set(f'共 {total} 个枪包，全部成功；原包已归档到 ToMesh-originals。')
+        failed_sources = {Path(p['source']).resolve() for p in failed_rows if p.get('source')}
+        self.candidates = [p for p in self.candidates if p.resolve() in failed_sources and p.exists()]
+        self.batch_summary_var.set(
+            f'批量完成：{total - failed}/{total} 成功' if total else '没有待处理枪包')
+        self.source_info.set(f'批量完成：成功 {total - failed}/{total}，输出 {self.output_dir}')
+        self._update_controls()
+        self._log(self.status_var.get(), force=True)
+        self._persist_log()
+        # Batch completion is reported inline. Do not block the user with an
+        # extra "OK" dialog after a successful or partially successful run.
+
     def _converted(self, result):
         if not isinstance(result, dict):
             raise ValueError('服务返回的转换结果格式不正确。')
+        if result.get('batch'):
+            self._converted_batch(result)
+            return
         self.result = result
         for warning in result.get('warnings') or []:
             self._log(f'警告：{warning}')
@@ -991,7 +1232,7 @@ class ToMeshApp:
         if result.get('ok') and self.custom_mode:
             self._exit_custom()
         if result.get('ok'):
-            self.progressbar.configure(value=100)
+            self.progressbar.set(1)
             installation = result.get('installation') or {}
             if installation:
                 action = {'archived': '原枪包已归档到 ToMesh-originals',
@@ -999,7 +1240,7 @@ class ToMeshApp:
                           'archived_fallback': '回收站不可用，原枪包已改为归档'}.get(
                               installation.get('original_action'), '原枪包已处理')
                 self.status_var.set(f'完成：已转换 {result.get("converted_guns", 0)} 把枪并安装到 tacz。{action}。')
-                self.status_label.configure(foreground=COLORS['success'])
+                self.status_label.configure(text_color=COLORS['success'])
                 installed = installation.get('installed_zip', '')
                 self.result_var.set(f'已安装：{installed}   ·   现在可直接启动游戏测试。')
                 original = installation.get('original_backup')
@@ -1018,7 +1259,7 @@ class ToMeshApp:
             self._log(self.status_var.get(), force=True)
         else:
             self.status_var.set('转换或验证未通过；请查看日志与 HTML 报告。')
-            self.status_label.configure(foreground=COLORS['error'])
+            self.status_label.configure(text_color=COLORS['error'])
             self._log(self.status_var.get(), force=True)
             if not self.smoke_dir:
                 messagebox.showerror('转换未通过', self.status_var.get(), parent=self.root)
@@ -1037,7 +1278,7 @@ class ToMeshApp:
     def _cancelled(self, message):
         self._record_phase('cancelled')
         self.status_var.set('已取消。请查看输出目录报告和日志，确认是否已完成安装或源包仍保留。')
-        self.status_label.configure(foreground=COLORS['warning'])
+        self.status_label.configure(text_color=COLORS['warning'])
         self._log(message, force=True)
         self._flush_pending_log()
         self._persist_log()
@@ -1047,7 +1288,7 @@ class ToMeshApp:
     def _fail(self, message, trace=''):
         self._record_phase('error')
         self.status_var.set('操作失败；请查看运行日志。')
-        self.status_label.configure(foreground=COLORS['error'])
+        self.status_label.configure(text_color=COLORS['error'])
         self._show_log()
         self._log(message, force=True)
         if trace:
@@ -1074,7 +1315,9 @@ class ToMeshApp:
 
     def _open_output(self):
         target = None
-        if self.result and self.result.get('installation'):
+        if self.result and self.result.get('batch') and self.output_dir:
+            target = self.output_dir
+        elif self.result and self.result.get('installation'):
             target = Path(self.result['installation']['installed_zip']).parent
         elif self.output_dir:
             target = self.output_dir
@@ -1134,7 +1377,7 @@ class ToMeshApp:
                          ('open_output', self.output_button), ('open_report', self.report_button)]},
             'checkboxes': {'trash': str(self.trash_check.cget('state')),
                            'advanced': str(self.advanced_toggle.cget('state'))},
-            'log_visible': self.log_var.get(), 'steps': [str(x.cget('style')) for x in self.step_badges],
+            'log_visible': self.log_var.get(), 'steps': [str(x.cget('fg_color')) for x in self.step_badges],
             'widget_sizes': {'tree': [self.tree.winfo_width(), self.tree.winfo_height()],
                              'log': [self.log_text.winfo_width(), self.log_text.winfo_height()]},
             'heartbeat_count': self.heartbeats, 'busy_heartbeat_count': self.busy_heartbeats,
@@ -1277,7 +1520,7 @@ def main(argv: list[str] | None = None, *, entry_script: str | Path | None = Non
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
             except (AttributeError, OSError):
                 pass
-        root = tk.Tk()
+        root = ctk.CTk()
         app = ToMeshApp(root, base, args.sources, smoke_root)
         root.mainloop()
         return app.exit_code

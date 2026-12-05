@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ import zlib
 
 from tomesh.install import install_converted_pack
 from tomesh.jsonio import ConversionError, write_json
-from tomesh.service import convert_pack
+from tomesh.service import convert_batch, convert_pack
 from tomesh.trash import trash_path
 
 
@@ -136,6 +137,41 @@ class WindowsTrashTests(unittest.TestCase):
 
 
 class ServiceInstallTests(unittest.TestCase):
+    def test_batch_continues_after_a_bad_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'tacz'
+            game.mkdir()
+            good = game / 'GoodPack'
+            good.mkdir()
+            make_pack(good)
+            bad = game / 'BadPack'
+            bad.mkdir()
+            (bad / 'gunpack.meta.json').write_text('{"namespace": "bad"}', encoding='utf-8')
+            result = convert_batch([good, bad], root / 'batch', base_dir=game, workers=1)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['total_packs'], 2)
+            self.assertEqual(result['failed_packs'], 1)
+            self.assertEqual(result['converted_guns'], 1)
+            self.assertTrue((game / 'GoodPack-mesh.zip').is_file())
+            self.assertTrue(bad.exists())
+            self.assertTrue(Path(result['report_html']).is_file())
+
+    def test_missing_animation_is_not_a_verification_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pack = root / 'AnimPack'
+            pack.mkdir()
+            make_pack(pack)
+            display_path = pack / 'assets' / 'installtest' / 'display' / 'guns' / 'test.json'
+            display = json.loads(display_path.read_text(encoding='utf-8'))
+            display['animation'] = 'installtest:missing_animation'
+            display_path.write_text(json.dumps(display), encoding='utf-8')
+            result = convert_pack(pack, root / 'work', workers=1, visual=False)
+            self.assertTrue(result['ok'])
+            self.assertTrue(any('animation missing' in w for w in result['warnings']))
+            self.assertFalse([c for c in result['checks'] if not c['ok']])
+
     def test_convert_trashes_source_and_old_originals(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
