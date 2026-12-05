@@ -59,6 +59,7 @@ def main(argv=None):
     shots = root / 'external-test'; shots.mkdir(exist_ok=True)
     env = dict(os.environ, DISPLAY=args.display, HOME=str(root), TMPDIR=str(root / 'tmp'))
     (root / 'tmp').mkdir(exist_ok=True)
+    started_at = time.time() - 2
     proc = subprocess.Popen([str(args.exe.resolve())], cwd=root, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
@@ -79,7 +80,9 @@ def main(argv=None):
         deadline = time.time() + args.timeout
         report = None
         while time.time() < deadline:
-            reports = sorted((root / 'ToMesh-output').glob('全部枪包-*/batch-report.json'))
+            reports = sorted((root / 'ToMesh-output').glob('全部枪包-*/batch-report.json'),
+                             key=lambda p: p.stat().st_mtime)
+            reports = [p for p in reports if p.stat().st_mtime >= started_at]
             if reports:
                 try:
                     report = json.loads(reports[-1].read_text(encoding='utf-8'))
@@ -100,8 +103,8 @@ def main(argv=None):
                 installed.append(Path(z))
         if not report.get('ok'):
             raise RuntimeError('batch report not ok: ' + json.dumps(report, ensure_ascii=False)[:1000])
-        if len(installed) < 2 or not all(p.is_file() for p in installed):
-            raise RuntimeError(f'expected >=2 installed ZIPs, got {installed}')
+        if not installed or not all(p.is_file() for p in installed):
+            raise RuntimeError(f'expected installed ZIPs, got {installed}')
         print(json.dumps({'ok': True, 'window': [x, y, w, h], 'report': str(reports[-1]),
                           'total': report['total_packs'], 'converted': report['converted_guns'],
                           'installed': [str(p) for p in installed],

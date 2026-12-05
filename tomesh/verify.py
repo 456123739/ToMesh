@@ -232,9 +232,13 @@ def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
                 schema_ok = False; detail = str(exc)
             check(f'{display_id}/{name}: mesh schema', schema_ok, detail)
             check(f'{display_id}/{name}: normalized UVs', mesh.get('normalized_uvs') is True)
+            # TaCZ's cube UVs can include the inclusive right/bottom edge
+            # (e.g. 129/128 on a 128px texture). TML stores normalized UVs and
+            # GL repeats them, so a one-texel overshoot is valid; reject only
+            # clearly malformed values.
             uv_bad = [uv for uv in mesh.get('uvs', [])
-                      if not (-1e-7 <= float(uv[0]) <= 1+1e-7 and
-                              -1e-7 <= float(uv[1]) <= 1+1e-7)]
+                      if not (-0.02 <= float(uv[0]) <= 1.02 and
+                              -0.02 <= float(uv[1]) <= 1.02)]
             check(f'{display_id}/{name}: UV range', not uv_bad, str(uv_bad[:2]))
         for name in protected | special:
             if name in converted_names:
@@ -385,7 +389,8 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
                     check(f'{display_id}/{name}: mesh schema', False, str(exc))
                 check(f'{display_id}/{name}: normalized_uvs', mesh.get('normalized_uvs') is True)
                 uv_bad = [(i, uv) for i, uv in enumerate(mesh.get('uvs', []))
-                          if not (-1e-7 <= float(uv[0]) <= 1+1e-7 and -1e-7 <= float(uv[1]) <= 1+1e-7)]
+                          if not (-0.02 <= float(uv[0]) <= 1.02 and
+                                  -0.02 <= float(uv[1]) <= 1.02)]
                 check(f'{display_id}/{name}: UV range', not uv_bad, str(uv_bad[:3]))
                 deg = 0
                 for poly in mesh.get('polys', []):
