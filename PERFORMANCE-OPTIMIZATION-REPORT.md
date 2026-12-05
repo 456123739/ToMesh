@@ -92,6 +92,25 @@ python ToMesh.py audit PACK.zip --full-audit
 python ToMesh.py convert PACK.zip --visual --visual-dir reports/visual
 ```
 
+## v0.5.2/v0.5.3：真实 70 枪包实测
+
+工作区真实 `tacz_default_gun`（70 把 indexed 枪、109 MB）通过真实 exe、外部 X11 点击「一键转换全部枪包」测试：
+
+| 阶段 | 时间 |
+|---|---:|
+| 快速审计 | 6.9 s |
+| 转换 | 32.5 s |
+| 写 ZIP | 5.0 s |
+| 最终回读验证 | 1.9 s |
+| 整包 | 80.1 s |
+
+输出 65 MB，70 把枪全部安装，原包归档；8,531 项检查 0 失败。这是当前 Linux 开发机结果，不是 4 核/16GB 目标机保证。
+
+这次实测又发现并修复了两个真实包兼容问题：
+
+1. **TaCZ 包含边界 UV**：例如 `1.0078125`（129/128）和 `1.0009766`，被旧检查以 `1+1e-7` 拒绝。TML 的 `normalized_uvs` 接受该值并按 GL 纹理重复采样；标准检查改为允许 `[-0.02, 1.02]` 的一像素级越界，只拒绝明显异常。
+2. **重复 JSON 键**：TaCZ/Gson 对重复键采用后者覆盖；旧解析器直接报错并跳过整个 display。现在 `Pack.read_json` 按“最后值生效”解析，同时把 `duplicate JSON key(s)` 写入警告，不再静默丢 display。默认 `loads()` 仍严格拒绝重复键，测试保留。
+
 ## v0.5.0：真实报告暴露的两个问题
 
 用户提供的 EMX 24 枪报告（standard）显示：
