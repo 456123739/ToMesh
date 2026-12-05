@@ -109,6 +109,7 @@ def main(argv=None):
             if proc.poll() is not None:
                 break
             time.sleep(0.5)
+        time.sleep(1.2)
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(shots / 'after-click.png')
         if not report:
             raise RuntimeError('report not produced')
