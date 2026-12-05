@@ -34,10 +34,12 @@ def main(argv=None):
         # imported lazily at runtime. Standard hooks bundle Tcl/Tk and numpy.
         '--hidden-import', 'tomesh.service', '--hidden-import', 'tomesh.visual',
         '--hidden-import', 'PIL.ImageGrab', '--hidden-import', 'PIL.ImageStat',
+        '--add-data', f'{ROOT / "tomesh" / "assets"}{os.pathsep}tomesh/assets',
         '--collect-all', 'numpy', '--collect-all', 'PIL',
         '--exclude-module', 'pytest', '--exclude-module', 'matplotlib',
     ]
     if os.name == 'nt':
+        command += ['--icon', str(ROOT / 'packaging' / 'ToMesh.ico')]
         command += ['--version-file', str(ROOT / 'packaging' / 'windows_version.txt')]
     command.append(str(ROOT / 'ToMeshDesktop.py'))
     subprocess.run(command, cwd=ROOT, check=True)

@@ -175,6 +175,14 @@ class ToMeshApp:
         self.full_height = min(820, self.root.winfo_screenheight() - 10)
         self.root.geometry(f'{width}x{self.compact_height}+20+20')
         self.root.minsize(900, 650)
+        asset_dir = Path(__file__).resolve().parent / 'assets'
+        icon_path = asset_dir / 'logo-icon.png'
+        if icon_path.is_file():
+            try:
+                self._window_icon = tk.PhotoImage(file=str(icon_path))
+                self.root.iconphoto(True, self._window_icon)
+            except tk.TclError:
+                self._window_icon = None
         default_font = font.nametofont('TkDefaultFont')
         default_font.configure(size=11)
         family = default_font.actual('family')
@@ -186,6 +194,7 @@ class ToMeshApp:
         style.configure('TFrame', background=COLORS['background'])
         style.configure('TLabel', background=COLORS['background'])
         style.configure('Title.TLabel', font=(family, 24, 'bold'), foreground=COLORS['text'])
+        style.configure('Logo.TLabel', background=COLORS['background'])
         style.configure('Subtitle.TLabel', foreground=COLORS['muted'])
         style.configure('Muted.TLabel', foreground=COLORS['muted'])
         style.configure('Status.TLabel', foreground=COLORS['text'], font=(family, 11, 'bold'))
@@ -237,9 +246,18 @@ class ToMeshApp:
         header.grid(row=0, column=0, sticky='ew', pady=(0, 6))
         title = ttk.Frame(header)
         title.pack(side='left', fill='x', expand=True)
-        ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
+        logo_path = Path(__file__).resolve().parent / 'assets' / 'logo-header.png'
+        if logo_path.is_file():
+            try:
+                self.logo_image = tk.PhotoImage(file=str(logo_path))
+                ttk.Label(title, image=self.logo_image, style='Logo.TLabel').pack(side='left')
+            except tk.TclError:
+                self.logo_image = None
+                ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
+        else:
+            ttk.Label(title, text='ToMesh', style='Title.TLabel').pack(side='left')
         ttk.Label(title, text='三步完成，直接启动游戏', style='Subtitle.TLabel').pack(
-            side='left', padx=(14, 0), pady=(5, 0))
+            side='left', padx=(16, 0), pady=(5, 0))
         ttk.Label(header, text=f'v{VERSION}', style='Muted.TLabel').pack(side='right')
 
         stepper = ttk.Frame(shell)
