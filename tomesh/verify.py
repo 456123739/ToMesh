@@ -258,6 +258,15 @@ def verify_staged_conversion(source_pack: Pack, audits, converted: dict):
     return checks
 
 
+def _audit_asset(audit, kind, source_root):
+    rel = audit.get(f'{kind}_path')
+    if not rel:
+        return None, None
+    provider = audit.get(f'{kind}_provider')
+    root = Path(provider) if provider else Path(source_root)
+    return root / rel, root
+
+
 def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict, *, strict=True, deep=True):
     """converted: {display_id: {'old_model': id, 'new_model': id, 'stats': ...}}"""
     checks = []
@@ -313,17 +322,27 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
             check(f'{display_id}: animation field unchanged', disp.get('animation') == a['animation_id'])
             check(f'{display_id}: stats.converted > 0', (c.get('stats') or {}).get('converted', 0) > 0)
             if a.get('texture_path'):
-                sp = source_pack.root / a['texture_path']; op = out_pack.root / a['texture_path']
+                sp, provider = _audit_asset(a, 'texture', source_pack.root)
+                op = out_pack.root / a['texture_path']
                 if sp.exists():
-                    check(f'{display_id}: texture bytes unchanged',
-                          op.exists() and file_hash(sp) == file_hash(op))
+                    own = provider.resolve() == source_pack.root.resolve()
+                    if own:
+                        check(f'{display_id}: texture bytes unchanged',
+                              op.exists() and file_hash(sp) == file_hash(op))
+                    else:
+                        check(f'{display_id}: texture resolved in provider', True, str(provider))
                 else:
                     check(f'{display_id}: texture absent in source', not op.exists())
             if a.get('animation_path'):
-                sp = source_pack.root / a['animation_path']; op = out_pack.root / a['animation_path']
+                sp, provider = _audit_asset(a, 'animation', source_pack.root)
+                op = out_pack.root / a['animation_path']
                 if sp.exists():
-                    check(f'{display_id}: animation bytes unchanged',
-                          op.exists() and file_hash(sp) == file_hash(op))
+                    own = provider.resolve() == source_pack.root.resolve()
+                    if own:
+                        check(f'{display_id}: animation bytes unchanged',
+                              op.exists() and file_hash(sp) == file_hash(op))
+                    else:
+                        check(f'{display_id}: animation resolved in provider', True, str(provider))
                 else:
                     check(f'{display_id}: animation absent in source',
                           not op.exists(), 'animation missing in source; output also absent')
@@ -435,17 +454,27 @@ def verify_conversion(source_pack: Pack, out_pack: Pack, audits, converted: dict
         check(f'{display_id}: texture field unchanged', disp.get('texture') == a['texture_id'])
         check(f'{display_id}: animation field unchanged', disp.get('animation') == a['animation_id'])
         if a.get('texture_path'):
-            sp = source_pack.root / a['texture_path']; op = out_pack.root / a['texture_path']
+            sp, provider = _audit_asset(a, 'texture', source_pack.root)
+            op = out_pack.root / a['texture_path']
             if sp.exists():
-                check(f'{display_id}: texture bytes unchanged',
-                      op.exists() and file_hash(sp) == file_hash(op))
+                own = provider.resolve() == source_pack.root.resolve()
+                if own:
+                    check(f'{display_id}: texture bytes unchanged',
+                          op.exists() and file_hash(sp) == file_hash(op))
+                else:
+                    check(f'{display_id}: texture resolved in provider', True, str(provider))
             else:
                 check(f'{display_id}: texture absent in source', not op.exists())
         if a.get('animation_path'):
-            sp = source_pack.root / a['animation_path']; op = out_pack.root / a['animation_path']
+            sp, provider = _audit_asset(a, 'animation', source_pack.root)
+            op = out_pack.root / a['animation_path']
             if sp.exists():
-                check(f'{display_id}: animation bytes unchanged',
-                      op.exists() and file_hash(sp) == file_hash(op))
+                own = provider.resolve() == source_pack.root.resolve()
+                if own:
+                    check(f'{display_id}: animation bytes unchanged',
+                          op.exists() and file_hash(sp) == file_hash(op))
+                else:
+                    check(f'{display_id}: animation resolved in provider', True, str(provider))
             else:
                 check(f'{display_id}: animation absent in source',
                       not op.exists(), 'animation missing in source; output also absent')

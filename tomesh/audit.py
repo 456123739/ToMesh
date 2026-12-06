@@ -43,6 +43,9 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
                     anim_payload.setdefault(bname, {})[aname] = channels
     anim_path = pack.animation_path(ref.animation_id) if ref.animation_id else None
     tex_path = pack.texture_path(ref.texture_id) if ref.texture_id else None
+    geo_rel, geo_provider = pack.resource_rel(geo_path)
+    tex_rel, tex_provider = (pack.resource_rel(tex_path) if tex_path else (None, None))
+    anim_rel, anim_provider = (pack.resource_rel(anim_path) if anim_path else (None, None))
     bones = info['bones']
     children = bone_children(bones)
     roots = [b['name'] for b in bones if not b.get('parent')]
@@ -139,11 +142,11 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
         est = None; conv_error = str(exc)
     warnings = []
     if not geo_path.exists():
-        warnings.append(f'model missing: {geo_path}')
+        warnings.append(f'model missing: {geo_rel}')
     if tex_path and not tex_path.exists():
-        warnings.append(f'texture missing: {tex_path.relative_to(pack.root)}')
+        warnings.append(f'texture missing: {tex_rel}')
     if anim_path and not anim_path.exists():
-        warnings.append(f'animation missing: {anim_path.relative_to(pack.root)}')
+        warnings.append(f'animation missing: {anim_rel}')
     if mixed['mixed']:
         warnings.append(f"{mixed['mixed']} bone(s) already contain both cubes and poly_mesh")
     if any(b.get('poly_mesh') is not None for b in bones):
@@ -184,11 +187,11 @@ def audit_gun(pack: Pack, ref: DisplayRef, strategy='safe', only_bones=None,
     return {
         'pack_root': str(pack.root), 'gunpack_namespace': pack.namespace,
         'display_id': ref.display_id, 'index_id': ref.index_id,
-        'model_id': ref.model_id, 'model_path': geo_path.relative_to(pack.root).as_posix(),
+        'model_id': ref.model_id, 'model_path': geo_rel, 'model_provider': geo_provider,
         'texture_id': ref.texture_id,
-        'texture_path': tex_path.relative_to(pack.root).as_posix() if tex_path else None,
+        'texture_path': tex_rel, 'texture_provider': tex_provider,
         'animation_id': ref.animation_id,
-        'animation_path': anim_path.relative_to(pack.root).as_posix() if anim_path else None,
+        'animation_path': anim_rel, 'animation_provider': anim_provider,
         'texture_size': [tw, th], 'bone_count': len(bones),
         'cube_count': sum(len(b.get('cubes') or []) for b in bones),
         'hand_cubes': sum(len(b.get('cubes') or []) for b in bones if b['name'] in protected),
@@ -216,9 +219,9 @@ def blocked_audit(ref, exc, strategy='safe', convert_special=False):
     return {
         'pack_root': '', 'gunpack_namespace': '',
         'display_id': ref.display_id, 'index_id': ref.index_id,
-        'model_id': ref.model_id, 'model_path': '',
-        'texture_id': ref.texture_id, 'texture_path': None,
-        'animation_id': ref.animation_id, 'animation_path': None,
+        'model_id': ref.model_id, 'model_path': '', 'model_provider': None,
+        'texture_id': ref.texture_id, 'texture_path': None, 'texture_provider': None,
+        'animation_id': ref.animation_id, 'animation_path': None, 'animation_provider': None,
         'texture_size': [0, 0], 'bone_count': 0, 'cube_count': 0,
         'hand_cubes': 0, 'special_cubes': 0,
         'mixed': {'cubes_only': 0, 'mesh_only': 0, 'mixed': 0, 'empty': 0},
@@ -234,7 +237,7 @@ def blocked_audit(ref, exc, strategy='safe', convert_special=False):
 
 
 
-def render_markdown(audits, *, tool_version='0.5.4', target='TML 0.1.8 + TML 0.2.1-hotfix'):
+def render_markdown(audits, *, tool_version='0.5.5', target='TML 0.1.8 + TML 0.2.1-hotfix'):
     lines = []
     lines.append('# ToMesh 转换就绪度报告')
     lines.append('')

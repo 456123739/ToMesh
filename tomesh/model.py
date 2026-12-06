@@ -237,20 +237,62 @@ class Pack:
     # 1000+ gun pack does not retain every large JSON document in RAM.
     geometry_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
     geometry_cache_limit: int = 64
+    # Other pack roots that may provide a referenced namespace. The source
+    # pack always wins; providers are searched in caller-given order.
+    resource_roots: list[Path] = field(default_factory=list)
+
+    def __post_init__(self):
+        roots = [Path(self.root).resolve()]
+        for item in self.resource_roots:
+            item = Path(item).resolve()
+            if item not in roots:
+                roots.append(item)
+        self.resource_roots = roots
+
+    def _resource_candidates(self, rid: str, prefix: str, suffix: str = ''):
+        ns, path = _validate_rid(rid)
+        for base in self.resource_roots:
+            target = (base / 'assets' / ns / prefix / (path + suffix)).resolve()
+            if not target.is_relative_to(base):
+                raise ConversionError(f'resource escapes pack root: {rid!r}')
+            yield target
 
     def path_for(self, rid: str, prefix: str, suffix: str = '') -> Path:
-        ns, path = _validate_rid(rid)
-        target = (self.root / 'assets' / ns / prefix / (path + suffix)).resolve()
-        if not target.is_relative_to(self.root.resolve()):
-            raise ConversionError(f'resource escapes pack root: {rid!r}')
-        return target
+        candidates = list(self._resource_candidates(rid, prefix, suffix))
+        for target in candidates:
+            if target.is_file():
+                return target
+        return candidates[0]
+
+    def provider_for(self, path: Path) -> Path:
+        path = Path(path).resolve()
+        for base in self.resource_roots:
+            try:
+                path.relative_to(base)
+                return base
+            except ValueError:
+                continue
+        return Path(self.root).resolve()
+
+    def resource_rel(self, path: Path):
+        provider = self.provider_for(path)
+        try:
+            return Path(path).resolve().relative_to(provider).as_posix(), str(provider)
+        except ValueError:
+            return str(Path(path).resolve()), str(provider)
 
     def geo_path(self, model_id: str) -> Path:
         return self.path_for(model_id, 'geo_models', '.json')
 
     def texture_path(self, texture_id: str) -> Path:
         p = self.path_for(texture_id, 'textures')
-        return p if p.name.lower().endswith(('.png', '.jpg', '.jpeg', '.tga')) else p.with_name(p.name + '.png')
+        if p.name.lower().endswith(('.png', '.jpg', '.jpeg', '.tga')):
+            return p
+        for ext in ('.png', '.jpg', '.jpeg', '.tga'):
+            candidate = self.path_for(texture_id, 'textures', ext)
+            if candidate.is_file():
+                return candidate
+        return self.path_for(texture_id, 'textures', '.png')
 
     def animation_path(self, animation_id: str) -> Path:
         if animation_id.lower().endswith('.animation.json'):
@@ -284,7 +326,8 @@ class Pack:
             self.geometry_cache.move_to_end(model_id)
             return cached
         path = self.geo_path(model_id)
-        info = parse_geometry(self.read_json(path), str(path.relative_to(self.root)))
+        rel, _provider = self.resource_rel(path)
+        info = parse_geometry(self.read_json(path), rel)
         self.geometry_cache[model_id] = info
         self.geometry_cache.move_to_end(model_id)
         while len(self.geometry_cache) > self.geometry_cache_limit:
@@ -296,7 +339,8 @@ class Pack:
             return self.animations[animation_id]
         path = self.animation_path(animation_id)
         if not path.exists():
-            self.warnings.append(f'animation file missing: {path.relative_to(self.root)}')
+            rel, _provider = self.resource_rel(path)
+            self.warnings.append(f'animation file missing: {rel}')
             return None
         doc = self.read_json(path)
         self.animations[animation_id] = doc
@@ -323,7 +367,7 @@ class Pack:
                               + ', '.join(sorted(d.stem for d in self.displays if d.kind == "gun")))
 
 
-def load_pack(root: Path) -> Pack:
+def load_pack(root: Path, resource_roots=None) -> Pack:
     root = root.resolve()
     meta_path = root / 'gunpack.meta.json'
     if not meta_path.exists():
@@ -344,7 +388,8 @@ def load_pack(root: Path) -> Pack:
     ns = meta.get('namespace')
     if not isinstance(ns, str) or not ns:
         raise ConversionError('gunpack.meta.json has no namespace')
-    pack = Pack(root=root, namespace=ns)
+    pack = Pack(root=root, namespace=ns,
+                resource_roots=list(resource_roots or []))
     # Discover indexes; display ids resolve under the matching kind.
     for kind, folder in (('gun', 'guns'), ('attachment', 'attachments')):
         for index in sorted((root / 'data').glob(f'*/index/{folder}/*.json')):

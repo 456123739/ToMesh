@@ -118,6 +118,7 @@ class ToMeshApp:
         self.candidates: list[Path] = []
         self.source: Path | None = None
         self.batch_mode = True
+        self.inventory: dict = {}
         self.inspection: dict | None = None
         self.result: dict | None = None
         self.output_dir: Path | None = None
@@ -842,11 +843,19 @@ class ToMeshApp:
         if self.busy:
             return
         def scan(_progress, _cancel):
+            from .inventory import inspect_packs
             from .service import scan_candidates
-            return scan_candidates(self.base)
+            paths = scan_candidates(self.base)
+            return {'paths': paths, 'inventory': inspect_packs(paths)}
         self._start_task('scanning', scan, self._scanned)
 
     def _scanned(self, values):
+        if isinstance(values, dict):
+            inventory = values.get('inventory') or {}
+            values = values.get('paths') or []
+        else:
+            inventory = {}
+        self.inventory = inventory
         paths = []
         for value in list(values) + self.initial_sources:
             path = Path(value).expanduser().resolve()
@@ -855,9 +864,19 @@ class ToMeshApp:
         previous = self.source
         self.candidates = paths
         self.source_combo.configure(values=[str(p) for p in paths])
-        self.batch_summary_var.set(
-            f'已发现 {len(paths)} 个枪包，将全部转换' if paths else '没有发现待处理枪包')
+        summary = f'已发现 {len(paths)} 个枪包，将全部转换' if paths else '没有发现待处理枪包'
+        if inventory.get('cross_pack_refs'):
+            summary += f' · {inventory["cross_pack_refs"]} 个跨包引用'
+        self.batch_summary_var.set(summary)
         self._log(f'扫描完成：找到 {len(paths)} 个候选枪包。')
+        if inventory:
+            self._log(
+                f'依赖检查：{inventory.get("packs", 0)} 个枪包 / '
+                f'{inventory.get("guns", 0)} 把枪 / '
+                f'{inventory.get("cross_pack_refs", 0)} 个跨包引用 / '
+                f'{inventory.get("missing_refs", 0)} 个缺失引用。')
+            for dep in (inventory.get('dependencies') or [])[:8]:
+                self._log(f"依赖：{dep.get('from')} → {dep.get('to')}（{dep.get('refs')} 个资源）")
         self._record_phase('scanned')
         if not paths:
             self.source = None
@@ -880,6 +899,7 @@ class ToMeshApp:
             self.status_var.set('枪包已就绪，点击「一键转换并安装」')
             self._smoke_before = _fingerprint(preferred)
             self._smoke_evidence['discovered_sources'] = [str(p) for p in paths]
+            self._smoke_evidence['inventory'] = inventory
             self._smoke_evidence['scanned'] = self._snapshot()
             self.visual_var.set(False)
             self.install_var.set(True)
@@ -1015,8 +1035,14 @@ class ToMeshApp:
         self._invalidate_audit()
         self._log(f'审计：{source} · 策略 {strategy}')
         def inspect(progress, cancel):
-            from .service import inspect_pack
-            return inspect_pack(source, strategy=strategy, progress=progress, cancel=cancel)
+            from .service import ProviderWorkspace, inspect_pack
+            candidates = list(self.candidates)
+            if source not in candidates:
+                candidates.append(source)
+            with ProviderWorkspace(candidates) as providers:
+                roots = [root for src, root in providers if src != source]
+                return inspect_pack(source, strategy=strategy, progress=progress, cancel=cancel,
+                                    resource_roots=roots)
         self.audited_strategy = strategy
         self._start_task('inspecting', inspect, self._inspected)
 
@@ -1190,16 +1216,22 @@ class ToMeshApp:
         scope = f'{len(ids)} 把所选枪' if ids is not None else '整包全部可转换枪械'
         self._log(f'转换 {scope} → {output_dir}；{action}。')
         def convert(progress, cancel):
-            from .service import convert_pack
-            return convert_pack(source, output_dir, gun_ids=ids, strategy=strategy, visual=visual,
-                                progress=progress, cancel=cancel,
-                                audit_cache=((self.inspection or {}).get('audits') if self.custom_mode else None),
-                                audit_source=((self.inspection or {}).get('source') if self.custom_mode else None),
-                                audit_signature=((self.inspection or {}).get('source_signature') if self.custom_mode else None),
-                                install_to=(self.base if install else None),
-                                archive_dir=(self.base / 'ToMesh-originals' if install else None),
-                                trash_original=trash,
-                                trash_archived=trash)
+            from .service import ProviderWorkspace, convert_pack
+            candidates = list(self.candidates)
+            if source not in candidates:
+                candidates.append(source)
+            with ProviderWorkspace(candidates) as providers:
+                roots = [root for src, root in providers if src != source]
+                return convert_pack(source, output_dir, gun_ids=ids, strategy=strategy, visual=visual,
+                                    progress=progress, cancel=cancel,
+                                    audit_cache=((self.inspection or {}).get('audits') if self.custom_mode else None),
+                                    audit_source=((self.inspection or {}).get('source') if self.custom_mode else None),
+                                    audit_signature=((self.inspection or {}).get('source_signature') if self.custom_mode else None),
+                                    install_to=(self.base if install else None),
+                                    archive_dir=(self.base / 'ToMesh-originals' if install else None),
+                                    trash_original=trash,
+                                    trash_archived=trash,
+                                    resource_roots=roots)
         self._start_task('converting', convert, self._converted)
 
     def _converted_batch(self, result):
@@ -1392,6 +1424,7 @@ class ToMeshApp:
             'window_id': self.root.winfo_id(), 'geometry': self.root.winfo_geometry(),
             'tk_patchlevel': str(self.root.tk.call('info', 'patchlevel')),
             'scan_root': str(self.base), 'source': str(self.source) if self.source else None,
+            'inventory': self.inventory,
             'strategy': self.strategy, 'visual': self.visual_var.get(),
             'install': self.install_var.get(), 'trash_original': self.trash_var.get(),
             'summary': self.summary_var.get(), 'status': self.status_var.get(),

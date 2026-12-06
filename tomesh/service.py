@@ -23,7 +23,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
 from .parallel import audit_to_results, convert_to_staging, effective_workers
 from .verify import verify_conversion, verify_staged_conversion, verify_zip
 
-VERSION = '0.5.4'
+VERSION = '0.5.5'
 
 
 def _progress(progress, message, current=0, total=0):
@@ -55,6 +55,42 @@ def scan_candidates(base: Path) -> list[Path]:
         elif p.is_dir() and (p / 'gunpack.meta.json').is_file():
             found.append(p)
     return found
+
+
+class ProviderWorkspace:
+    """Materialize a set of packs so cross-pack resources can be resolved.
+
+    The source pack is always searched first. Other packs are only providers:
+    they are never written to, and their assets are not copied into the
+    converted pack.
+    """
+
+    def __init__(self, sources):
+        self.sources = [Path(s).resolve() for s in sources]
+        self.contexts = []
+        self.roots = []
+
+    def __enter__(self):
+        for source in self.sources:
+            context = MaterializedPack(source)
+            try:
+                root = context.__enter__()
+                pack = load_pack(root)
+            except Exception:
+                context.__exit__(None, None, None)
+                continue
+            self.contexts.append(context)
+            self.roots.append((source, Path(pack.root).resolve()))
+        return self.roots
+
+    def __exit__(self, exc_type, exc, tb):
+        for context in reversed(self.contexts):
+            try:
+                context.__exit__(exc_type, exc, tb)
+            except Exception:
+                pass
+        self.contexts.clear()
+        return False
 
 
 def _gun_record(ref, audit):
@@ -122,8 +158,9 @@ def _ref_payload(ref):
 
 def _compact_audit(audit):
     """Return only fields needed for the bulk GUI/report path."""
-    keys = ('display_id', 'index_id', 'model_id', 'model_path', 'texture_id',
-            'texture_path', 'animation_id', 'animation_path', 'texture_size',
+    keys = ('display_id', 'index_id', 'model_id', 'model_path', 'model_provider',
+            'texture_id', 'texture_path', 'texture_provider', 'animation_id',
+            'animation_path', 'animation_provider', 'texture_size',
             'bone_count', 'cube_count', 'hand_cubes', 'special_cubes', 'mixed',
             'roots', 'protected', 'special', 'estimated', 'strategy',
             'skip_bones', 'convert_special', 'audit_mode', 'warnings', 'notes', 'verdict',
@@ -156,6 +193,7 @@ def _audit_refs(pack, refs, strategy, *, fast=True, detail=False, workers=None,
     if fast and not detail and len(refs) >= 8 and count > 1:
         tasks = [{
             'index': index, 'root': str(pack.root), 'namespace': pack.namespace,
+            'resource_roots': [str(p) for p in pack.resource_roots[1:]],
             'ref': _ref_payload(ref), 'strategy': strategy,
             'only_bones': only_bones, 'skip_bones': skip_bones,
             'convert_special': convert_special,
@@ -185,12 +223,13 @@ def _audit_refs(pack, refs, strategy, *, fast=True, detail=False, workers=None,
 
 def inspect_pack(source: Path, strategy: str = 'safe', progress=None, cancel=None,
                  *, fast=True, detail=False, workers=None, only_bones=None,
-                 skip_bones=None, convert_special=False, gun_ids=None) -> dict:
+                 skip_bones=None, convert_special=False, gun_ids=None,
+                 resource_roots=None) -> dict:
     """Audit a pack with a bounded-memory fast profile by default."""
     source = Path(source).resolve()
     started = time.perf_counter()
     with MaterializedPack(source) as root:
-        pack = load_pack(root)
+        pack = load_pack(root, resource_roots=resource_roots)
         pack.geometry_cache_limit = 8
         refs = [d for d in pack.displays if d.kind == 'gun']
         wanted = set(gun_ids or [])
@@ -228,13 +267,15 @@ def _convert_ref(pack, ref, strategy):
     if ref.model_id.lower().endswith('.json'):
         raise ConversionError(f'{ref.display_id}: model id must not end in .json')
     src_geo = pack.geo_path(ref.model_id)
-    info = parse_geometry(pack.read_json(src_geo), str(src_geo.relative_to(pack.root)))
+    src_rel, _src_provider = pack.resource_rel(src_geo)
+    info = parse_geometry(pack.read_json(src_geo), src_rel)
     new_doc, stats = convert_geometry(info, strategy=strategy)
     if stats['converted'] == 0:
         raise ConversionError(f'{ref.display_id}: 0 meshes after conversion')
-    ns, path = ref.model_id.split(':', 1)
-    new_model = f'{ns}:{path}_mesh'
-    new_rel = Path('assets') / ns / 'geo_models' / (path + '_mesh.json')
+    _model_ns, path = ref.model_id.split(':', 1)
+    display_ns = ref.display_id.split(':', 1)[0]
+    new_model = f'{display_ns}:{path}_mesh'
+    new_rel = Path('assets') / display_ns / 'geo_models' / (path + '_mesh.json')
     display = copy.deepcopy(ref.display)
     display['model'] = new_model
     display['model_type'] = 'mesh'
@@ -386,7 +427,7 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                  audit_cache=None, audit_source: Path | None = None,
                  audit_signature=None, install_to: Path | None = None,
                  archive_dir: Path | None = None, trash_original: bool = False,
-                 trash_archived: bool = False) -> dict:
+                 trash_archived: bool = False, resource_roots=None) -> dict:
     """Low-memory bulk conversion: fast audit, bounded workers, staged JSON.
 
     Standard verification checks every generated mesh schema, UV range, bone
@@ -416,7 +457,7 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
     stage_root = None
     try:
         with MaterializedPack(source) as root:
-            pack = load_pack(root)
+            pack = load_pack(root, resource_roots=resource_roots)
             pack.geometry_cache_limit = 8
             refs = [d for d in pack.displays if d.kind == 'gun']
             wanted = set(gun_ids or [])
@@ -504,9 +545,10 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                     failed_candidates.append(ref.index_id)
                     warnings.append(f'{ref.index_id}: 转换失败（worker 无输出）')
                     continue
-                ns, path = ref.model_id.split(':', 1)
-                new_model = f'{ns}:{path}_mesh'
-                new_rel = Path('assets') / ns / 'geo_models' / (path + '_mesh.json')
+                _model_ns, path = ref.model_id.split(':', 1)
+                display_ns = ref.display_id.split(':', 1)[0]
+                new_model = f'{display_ns}:{path}_mesh'
+                new_rel = Path('assets') / display_ns / 'geo_models' / (path + '_mesh.json')
                 display = copy.deepcopy(ref.display)
                 display['model'] = new_model
                 display['model_type'] = 'mesh'
@@ -581,7 +623,9 @@ def convert_pack(source: Path, output_dir: Path, gun_ids: list[str] | None = Non
                                 try:
                                     source_info = pack.load_geometry_info(c['old_model'])
                                     out_info = out_pack.load_geometry_info(c['new_model'])
-                                    tex = out_pack.texture_path(ref.texture_id) if ref.texture_id else None
+                                    a = next((x for x in audits if x.get('display_id') == ref.display_id), {})
+                                    tex = (Path(a['texture_provider']) / a['texture_path']
+                                           if a.get('texture_provider') and a.get('texture_path') else None)
                                     if not tex or not tex.exists():
                                         warnings.append(f'{ref.index_id}: 贴图缺失，跳过视觉')
                                         continue
@@ -664,44 +708,52 @@ def convert_batch(sources, output_root: Path, *, base_dir: Path, strategy: str =
 
     A failing pack never prevents the remaining packs from being attempted.
     Each pack keeps its own report; a compact batch report links all outcomes.
+    All packs are materialized once so cross-pack resource references resolve.
     """
     sources = [Path(s).resolve() for s in sources]
     output_root = Path(output_root).resolve()
     base_dir = Path(base_dir).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
+    from .inventory import inspect_packs
+    inventory = inspect_packs(sources)
     results = []
     total = len(sources)
-    for index, source in enumerate(sources):
-        if _cancelled(cancel):
-            break
-        label = source.stem if source.is_file() else source.name
-        safe_label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', label).strip(' .')[:60] or 'pack'
-        pack_out = output_root / f'{index + 1:02d}-{safe_label}'
-        pack_out.mkdir(parents=True, exist_ok=True)
-        def pack_progress(message, current=0, part_total=0, _index=index, _label=label):
-            fraction = (current / part_total) if part_total else 0.0
-            overall = int(((_index + max(0.0, min(1.0, fraction))) / max(1, total)) * 100)
-            _progress(progress, f'[{_index + 1}/{total}] {_label}：{message}', overall, 100)
-        try:
-            result = convert_pack(
-                source, pack_out, gun_ids=None, strategy=strategy, visual=visual,
-                progress=pack_progress, cancel=cancel, workers=workers,
-                verify_mode=verify_mode, install_to=base_dir,
-                archive_dir=base_dir / 'ToMesh-originals',
-                trash_original=trash_original, trash_archived=trash_original)
-        except Exception as exc:
-            result = {'ok': False, 'converted_guns': 0, 'warnings': [str(exc)],
-                      'error': str(exc), 'installation': None, 'report_html': None}
-        result['source'] = str(source)
-        result['pack_name'] = label
-        results.append(result)
+    with ProviderWorkspace(sources) as provider_roots:
+        for index, source in enumerate(sources):
+            if _cancelled(cancel):
+                break
+            label = source.stem if source.is_file() else source.name
+            safe_label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', label).strip(' .')[:60] or 'pack'
+            pack_out = output_root / f'{index + 1:02d}-{safe_label}'
+            pack_out.mkdir(parents=True, exist_ok=True)
+
+            def pack_progress(message, current=0, part_total=0, _index=index, _label=label):
+                fraction = (current / part_total) if part_total else 0.0
+                overall = int(((_index + max(0.0, min(1.0, fraction))) / max(1, total)) * 100)
+                _progress(progress, f'[{_index + 1}/{total}] {_label}：{message}', overall, 100)
+
+            try:
+                result = convert_pack(
+                    source, pack_out, gun_ids=None, strategy=strategy, visual=visual,
+                    progress=pack_progress, cancel=cancel, workers=workers,
+                    verify_mode=verify_mode, install_to=base_dir,
+                    archive_dir=base_dir / 'ToMesh-originals',
+                    trash_original=trash_original, trash_archived=trash_original,
+                    resource_roots=[root for src, root in provider_roots if str(src) != str(source)])
+            except Exception as exc:
+                result = {'ok': False, 'converted_guns': 0, 'warnings': [str(exc)],
+                          'error': str(exc), 'installation': None, 'report_html': None}
+            result['source'] = str(source)
+            result['pack_name'] = label
+            results.append(result)
     elapsed = round(time.perf_counter() - started, 3)
     failed = [r for r in results if not r.get('ok')]
     converted = sum(int(r.get('converted_guns') or 0) for r in results)
     ok = bool(results) and not failed and len(results) == total
     report = {
         'tool': VERSION, 'batch': True, 'source_root': str(base_dir),
+        'inventory': inventory,
         'output_root': str(output_root), 'total_packs': total, 'processed_packs': len(results),
         'ok': ok, 'converted_guns': converted, 'failed_packs': len(failed),
         'elapsed_seconds': elapsed, 'results': [
@@ -731,7 +783,7 @@ def convert_batch(sources, output_root: Path, *, base_dir: Path, strategy: str =
     return {
         'ok': ok, 'batch': True, 'converted_guns': converted, 'total_packs': total,
         'processed_packs': len(results), 'failed_packs': len(failed),
-        'packs': report['results'], 'output_zip': None,
+        'packs': report['results'], 'inventory': inventory, 'output_zip': None,
         'report_json': str(report_json), 'report_html': str(report_html),
         'output_dir': str(output_root), 'warnings': [r.get('error') for r in failed if r.get('error')],
         'elapsed_seconds': elapsed, 'installation': {'installed_count': len(results) - len(failed),

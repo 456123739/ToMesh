@@ -70,7 +70,8 @@ def _audit_one_fast(task: dict) -> dict:
         data_id=ref_data.get('data_id'),
         index_path=Path(ref_data['index_path']) if ref_data.get('index_path') else None,
     )
-    pack = Pack(root=Path(task['root']), namespace=task['namespace'])
+    pack = Pack(root=Path(task['root']), namespace=task['namespace'],
+               resource_roots=task.get('resource_roots') or [])
     pack.geometry_cache_limit = 2
     try:
         validate_conversion_ref(ref)

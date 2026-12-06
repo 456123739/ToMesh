@@ -1,6 +1,6 @@
 # ToMesh 性能优化更新报告
 
-版本：ToMesh v0.5.4（CustomTkinter UI + 批量转换 + 真实包兼容）。
+版本：ToMesh v0.5.5（CustomTkinter UI + 批量转换 + 跨包依赖）。
 目标：16 GB RAM、4 核 CPU、1000–2000 把枪，常规处理尽量控制在 3 分钟内。  
 默认行为：**不渲染离线对比图**；视觉 A/B 只有用户显式勾选 `--visual` 或 GUI 勾选时才运行。验证通过后默认把成品直接安装到 tacz，原枪包归档；勾选删除选项时把原枪包及旧归档移入系统回收站。
 
@@ -91,6 +91,17 @@ python ToMesh.py audit PACK.zip --full-audit
 ```bash
 python ToMesh.py convert PACK.zip --visual --visual-dir reports/visual
 ```
+
+## v0.5.5：跨包依赖
+
+处理前先读取整个 tacz 目录的枪包 ID/namespace、枪 index 和 display 资源 ID，生成依赖摘要；转换时把所有候选包作为只读 provider 解析：
+
+- 资源按具体路径 `assets/<namespace>/<prefix>/<path>` 查找，不依赖 `gunpack.meta.json` 的 namespace（EMX meta 是 `emitech`，资源在 `emxarms`）；
+- animation/texture 跨包时保留原资源 ID，不复制 donor 资源；
+- model 跨包时读取 donor 几何，但把新 mesh 写回 display 自己的 namespace，避免覆盖 donor 包；
+- ZIP 与文件夹 pack 使用同一套 resolver。
+
+真实 EMX 1.1.5 + 提供 `tacz:glock_17` 动画的文件夹 provider：25/25 把枪、2,954 项检查 0 失败，`emx_pulse` 的 `tacz` 动画不再报 missing。真实 EMX + default 70 枪批量：95/95 把枪、两包均成功。
 
 ## v0.5.4：真实 EMX 1.1.5 实测
 

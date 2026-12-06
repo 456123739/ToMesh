@@ -4,7 +4,7 @@
 
 把 TaCZ 普通枪包（Bedrock cube 几何）转换为 **TML（TaCZ Mesh Loader）** 可直接加载的 `poly_mesh` 格式。工具只改模型几何和枪械 display 的路由字段；动画、贴图、index/data、骨骼名字、pivot、父子关系全部保持原样。
 
-当前版本：`0.5.4`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
+当前版本：`0.5.5`。详细决策与证据见 [CONVERSION-REPORT.md](CONVERSION-REPORT.md)。目标格式同时对照：
 
 | 运行组合 | TML | TaCZ | 用途 |
 |---|---|---|---|
@@ -21,6 +21,9 @@
 
 1. 把 `ToMesh.exe`（Windows）放到 `.minecraft/tacz/`，与枪包 ZIP 同级。
 2. 双击 `ToMesh.exe`，程序自动扫描同目录全部枪包，并显示「已发现 N 个枪包」。
+   - 处理前会读取全部枪包的 ID/namespace，统计枪数和跨包资源引用；有依赖时会显示类似「1 个跨包引用」。
+   - ZIP 和文件夹形式的枪包都支持，文件夹结构必须与 ZIP 根目录一致（含 `gunpack.meta.json`）。
+   - 转换时其他枪包会被当作只读资源提供者：贴图、动画、模型引用可以跨包解析；不会把 donor 包资源复制进成品。
 3. 点击 **一键转换全部枪包**。程序按顺序转换、验证并安装全部枪包，不需要逐个选择，也不需要先审计。
 4. 只有想处理单个枪包时，才点右上角「只处理单个枪包…」；只有想转换部分枪械时，才点「只转换部分枪械…」。
 5. 转换并验证成功后，成品自动安装为 `tacz/<枪包名>-mesh.zip`，原枪包移到 `tacz/ToMesh-originals/`。失败的枪包会保留原包并在批量报告中列出，不影响其他枪包安装。

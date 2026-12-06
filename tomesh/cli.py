@@ -16,7 +16,7 @@ from .model import (MaterializedPack, convert_geometry, load_pack,
                     parse_geometry, validate_conversion_ref, write_pack)
 from .verify import verify_conversion, verify_zip
 
-VERSION = '0.5.4'
+VERSION = '0.5.5'
 TARGET = 'TML 0.1.8 (a3faaaf, TaCZ 1.1.x) / TML 0.2.1-hotfix (507adf5, TaCZ 1.2.0)'
 
 
