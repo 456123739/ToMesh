@@ -160,6 +160,15 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 - **68 READY**
 - **2 BLOCKED**：`minigun`、`spas_12`，原因是负 cube 尺寸（当前版本明确拒绝，未静默产出错误几何）。
 
+## 历史构建归档
+
+旧版本的 Windows/Linux 二进制不在仓库里，也不再占用本地磁盘；需要时从归档 Release 取：
+
+<https://github.com/456123739/ToMesh/releases/tag/archive-local-2026-12>
+
+包含 `ToMesh-v0.4.1/v0.4.2-Windows-x64.zip`、`ToMesh-linux-x64-v0.4.2/v0.5.0/v0.5.1`、`ToMesh-linux-x64-pre-ctk`。
+各版本正式发布仍在对应 `vX.Y.Z` Release；当前版本请用最新 Release 的 `ToMesh.exe`。
+
 ## 下载加速
 
 Release 的 `ToMesh.exe` 如果 GitHub 直连较慢，可使用第三方 gh-proxy 加速链接。把 GitHub 原链接直接拼在代理地址后面：
