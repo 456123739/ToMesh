@@ -38,11 +38,10 @@
 ```bash
 git clone https://github.com/456123739/ToMesh.git tacz
 cd tacz
-python3 -m venv packaging/.venv
-packaging/.venv/bin/pip install -r packaging/requirements.txt   # customtkinter/darkdetect/numpy/pillow/pyinstaller
-packaging/.venv/bin/python -m unittest discover -s tests -q
-packaging/.venv/bin/python -m unittest discover -s packaging -p 'test_*.py' -q
+python3 tools/bootstrap_dev.py --test
 ```
+
+`bootstrap_dev.py` 创建 `packaging/.venv`、安装 `packaging/requirements.txt` 并可选跑测试；等价于手动 `python3 -m venv packaging/.venv` + pip install。
 
 Linux 上 GUI 测试需要 X 显示（无显示器可用 Xvfb 起一个，例如 `:99`）。Windows 上直接跑 exe。
 
