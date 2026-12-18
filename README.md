@@ -160,6 +160,10 @@ python3 ToMesh.pyz convert /path/to/YourPack.zip --gun db_long --strategy safe
 - **68 READY**
 - **2 BLOCKED**：`minigun`、`spas_12`，原因是负 cube 尺寸（当前版本明确拒绝，未静默产出错误几何）。
 
+## 开发续接
+
+接手开发或换新会话时，先读 [`DEV-RESUME.md`](DEV-RESUME.md)：当前状态、已验证证据、环境重建、真实测试包获取方式和剩余待办。
+
 ## 历史构建归档
 
 旧版本的 Windows/Linux 二进制不在仓库里，也不再占用本地磁盘；需要时从归档 Release 取：

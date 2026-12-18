@@ -55,3 +55,5 @@ All three fixtures gave identical arrays from the unchanged source and the offic
 Neither check launches Minecraft. A pass means the CPU geometry arrays agree;
 display routing, the full bone graph, animation, OpenGL and actual appearance
 still require the in-game checklist in `../README.md`.
+
+Reference sources and the pinned 0.1.8 JAR are third-party and not committed; re-create them with `python3 tools/fetch_dev_assets.py tml` (pinned commit and hashes).
